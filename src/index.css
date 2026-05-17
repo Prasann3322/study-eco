@@ -1,0 +1,129 @@
+@import "tailwindcss";
+
+@theme {
+  --color-discord-blurple: #5865F2;
+  --color-discord-green: #23A559;
+  --color-discord-yellow: #FEE75C;
+  --color-discord-fuchsia: #EB459E;
+  --color-discord-red: #ED4245;
+  --color-discord-dark: #313338;
+  --color-discord-sidebar: #2B2D31;
+  --color-discord-nav: #1E1F22;
+  --color-discord-text-primary: #DBDEE1;
+  --color-discord-text-muted: #949BA4;
+}
+
+:root {
+  --bg-primary: #313338;
+  --bg-secondary: #2B2D31;
+  --bg-tertiary: #1E1F22;
+  --bg-modifier-selected: rgba(78, 80, 88, 0.6);
+  --bg-modifier-hover: rgba(78, 80, 88, 0.3);
+  --text-normal: #DBDEE1;
+  --text-muted: #949BA4;
+  --header-primary: #FFFFFF;
+  --border-subtle: rgba(255, 255, 255, 0.05);
+  --chat-bubble-bg: #383A40;
+  --chat-bubble-bg-hover: #404249;
+  --chat-bubble-text: #DBDEE1;
+  --chat-input-bg: #383A40;
+}
+
+.light {
+  --bg-primary: #FFFFFF;
+  --bg-secondary: #F2F3F5;
+  --bg-tertiary: #E3E5E8;
+  --bg-floating: #FFFFFF;
+  --bg-modifier-selected: rgba(0, 0, 0, 0.05);
+  --bg-modifier-hover: rgba(0, 0, 0, 0.03);
+  --text-normal: #313338;
+  --text-muted: #4F5660;
+  --header-primary: #060607;
+  --border-subtle: rgba(0, 0, 0, 0.08);
+  --color-discord-yellow: #D97706;
+  --chat-bubble-bg: #F2F3F5;
+  --chat-bubble-bg-hover: #EBEDF0;
+  --chat-bubble-text: #313338;
+  --chat-input-bg: #EBEDF0;
+}
+
+@layer utilities {
+  .custom-scrollbar::-webkit-scrollbar {
+    width: 8px;
+  }
+  .custom-scrollbar::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .custom-scrollbar::-webkit-scrollbar-thumb {
+    background: var(--border-subtle);
+    border-radius: 4px;
+  }
+  .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: var(--text-muted);
+  }
+}
+
+body {
+  @apply antialiased font-sans;
+  background-color: var(--bg-primary);
+  color: var(--text-normal);
+  overflow: hidden;
+}
+
+/* react-calendar-heatmap colors */
+.react-calendar-heatmap .color-empty { fill: rgba(255, 255, 255, 0.08); }
+.react-calendar-heatmap .color-scale-1 { fill: #0e4429; }
+.react-calendar-heatmap .color-scale-2 { fill: #006d32; }
+.react-calendar-heatmap .color-scale-3 { fill: #26a641; }
+.react-calendar-heatmap .color-scale-4 { fill: #39d353; }
+
+.light .react-calendar-heatmap .color-empty { fill: #D1D5DB; } /* Much more visible against light backgrounds */
+.light .react-calendar-heatmap .color-scale-1 { fill: #9be9a8; }
+.light .react-calendar-heatmap .color-scale-2 { fill: #40c463; }
+.light .react-calendar-heatmap .color-scale-3 { fill: #30a14e; }
+.light .react-calendar-heatmap .color-scale-4 { fill: #216e39; }
+
+/* Custom Heatmap Styling */
+.react-calendar-heatmap rect {
+  rx: 2;
+  ry: 2;
+  transition: opacity 0.2s ease;
+}
+
+.react-calendar-heatmap rect:hover {
+  opacity: 0.7;
+}
+
+/* Compact Scaling */
+.heatmap-compact {
+  max-width: 100%;
+}
+
+.heatmap-compact .react-calendar-heatmap {
+  height: 105px; /* Increased height as requested */
+}
+
+.heatmap-compact .react-calendar-heatmap text {
+  font-size: 7px !important; /* Scaled down labels to maintain compactness */
+  fill: var(--text-muted);
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+/* Markdown Stability */
+.markdown-body {
+  word-wrap: break-word;
+}
+.markdown-body p {
+  margin-bottom: 0.5rem;
+}
+.markdown-body p:last-child {
+  margin-bottom: 0;
+}
+.markdown-body ul, .markdown-body ol {
+  padding-left: 1.5rem;
+  margin-bottom: 0.5rem;
+}
+.markdown-body li {
+  margin-bottom: 0.25rem;
+}

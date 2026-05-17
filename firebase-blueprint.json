@@ -1,0 +1,125 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "User profile information",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "photoURL": { "type": "string" },
+        "status": { "type": "string", "enum": ["online", "offline", "busy", "idle"] },
+        "bio": { "type": "string" },
+        "lastSeen": { "type": "string", "format": "date-time" },
+        "profanityFilterEnabled": { "type": "boolean" },
+        "theme": { "type": "string", "enum": ["dark", "light"] }
+      },
+      "required": ["uid", "displayName", "email"]
+    },
+    "Channel": {
+      "title": "Channel",
+      "description": "Chat channel metadata",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Individual chat message",
+      "type": "object",
+      "properties": {
+        "content": { "type": "string" },
+        "type": { "type": "string", "enum": ["text", "image", "video"] },
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderPhotoURL": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["content", "type", "senderId", "senderName", "createdAt"]
+    },
+    "Todo": {
+      "title": "Todo",
+      "description": "User's daily task",
+      "type": "object",
+      "properties": {
+        "text": { "type": "string" },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "dueDate": { "type": "string", "enum": ["today", "tomorrow", "someday"] }
+      },
+      "required": ["text", "completed", "createdAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Official company/admin announcements",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" }
+      },
+      "required": ["title", "content", "createdAt", "authorId"]
+    }
+  },
+  "firestore": {
+    "/announcements/{announcementId}": {
+      "schema": "Announcement",
+      "description": "Public announcements from admins"
+    },
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "User profiles"
+    },
+    "/users/{userId}/todos/{todoId}": {
+      "schema": "Todo",
+      "description": "User's daily tasks"
+    },
+    "/users/{userId}/dailyStats/{dateStr}": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "ankiRevision": { "type": "integer" },
+          "practiceQuestions": { "type": "integer" },
+          "studyHours": { "type": "number" },
+          "dailyPointScore": { "type": "integer" },
+          "scoreBreakdown": {
+            "type": "object",
+            "properties": {
+              "tasks": { "type": "integer" },
+              "anki": { "type": "integer" },
+              "questions": { "type": "integer" },
+              "hours": { "type": "integer" }
+            }
+          },
+          "updatedAt": { "type": "string", "format": "date-time" },
+          "date": { "type": "string" },
+          "userId": { "type": "string" },
+          "userDisplayName": { "type": "string" },
+          "userPhotoURL": { "type": "string" }
+        },
+        "required": ["ankiRevision", "practiceQuestions", "studyHours", "updatedAt", "dailyPointScore", "userId"]
+      },
+      "description": "Daily revision performance stats"
+    },
+    "/channels/{channelId}": {
+      "schema": "Channel",
+      "description": "Chat channels"
+    },
+    "/channels/{channelId}/messages/{messageId}": {
+      "schema": "Message",
+      "description": "Messages within a channel"
+    },
+    "/globalDailyStats/{statId}": {
+      "schema": "dailyPerformance",
+      "description": "Redundant flat collection for global ranking across all users"
+    }
+  }
+}

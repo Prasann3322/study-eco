@@ -1,0 +1,8 @@
+{
+  "name": "Study Eco",
+  "description": "A collaborative study and productivity tracker with real-time chat, daily goals, and a global leaderboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
