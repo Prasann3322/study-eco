@@ -29,7 +29,7 @@ interface ChatAreaProps {
 export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemini }: ChatAreaProps) {
   const navigate = useNavigate();
   const { markAsRead } = useNotificationContext();
-  const { user: authUser, impersonatedUser } = useAuth();
+  const { user: authUser, impersonatedUser, roomId } = useAuth();
   const user = impersonatedUser || authUser;
   const isImpersonating = !!impersonatedUser;
   
@@ -38,8 +38,11 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
   const [uploadProgress, setUploadProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [replyingTo, setReplyingTo] = useState<Message | null>(null);
+  const [stagedFile, setStagedFile] = useState<File | null>(null);
+  const [stagedImagePreview, setStagedImagePreview] = useState<string | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [isBotTyping, setIsBotTyping] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -50,10 +53,31 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
   }, [channel?.id]);
 
   useEffect(() => {
+    if (!channel || !roomId) return;
+    const typingDocRef = doc(db, 'rooms', roomId, 'channels', channel.id, 'typing', 'bot-solution-hero');
+    const unsubscribe = onSnapshot(typingDocRef, (snapshot) => {
+      if (snapshot.exists()) {
+        setIsBotTyping(snapshot.data().isTyping || false);
+      } else {
+        setIsBotTyping(false);
+      }
+    }, (err) => {
+      console.error("Error listening to solution hero typing state:", err);
+    });
+    return () => unsubscribe();
+  }, [channel?.id, roomId]);
+
+  useEffect(() => {
     if (messages.length > 0) {
       setTimeout(scrollToBottom, 100);
     }
   }, [messages.length]);
+
+  useEffect(() => {
+    if (isBotTyping) {
+      setTimeout(scrollToBottom, 50);
+    }
+  }, [isBotTyping]);
 
   const handleJumpToMessage = (messageId: string) => {
     const element = document.getElementById(`msg-${messageId}`);
@@ -86,7 +110,9 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
   const handleSendMessage = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (isImpersonating) return;
-    if ((!inputText.trim()) || !channel || !auth.currentUser) return;
+    
+    const hasText = !!inputText.trim();
+    if ((!hasText && !stagedFile) || !channel || !auth.currentUser) return;
 
     let textPayload = inputText;
 
@@ -107,87 +133,92 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
     setReplyingTo(null);
     soundService.play(SOUNDS.CLICK);
 
-    const path = `channels/${channel.id}/messages`;
+    const path = `rooms/${roomId}/channels/${channel.id}/messages`;
+    
     try {
       const senderName = auth.currentUser.displayName || auth.currentUser.email?.split('@')[0] || 'User';
       const senderPhotoURL = auth.currentUser.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${auth.currentUser.uid}`;
 
-      await addDoc(collection(db, path), {
-        content: textPayload,
-        type: 'text',
-        senderId: auth.currentUser.uid,
-        senderName: senderName,
-        senderPhotoURL: senderPhotoURL,
-        createdAt: serverTimestamp(),
-        ...(replyPayload && { replyTo: replyPayload })
-      });
-    } catch (error) {
-      handleFirebaseError(error, OperationType.CREATE, path);
-    }
-  };
+      const isAIHeroTrigger = textPayload.toLowerCase().includes('@solution hero');
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (isImpersonating || !file || !channel || !auth.currentUser) return;
+      if (stagedFile) {
+        setUploading(true);
+        setUploadProgress(0);
+        setError(null);
+        
+        console.log(`[STORAGE] Starting upload for staged file: ${stagedFile.name}, type: ${stagedFile.type}`);
+        console.log('[IMGBB] Starting upload...');
+        const downloadURL = await uploadToImgBB(stagedFile);
+        console.log('[IMGBB] Upload success, URL obtained');
 
-    // 20MB limit for general files, but let's keep it 10MB as per previous logic
-    const MAX_SIZE = 10 * 1024 * 1024;
-    if (file.size > MAX_SIZE) {
-      setError(`File size too large. Max size is ${MAX_SIZE / (1024 * 1024)}MB`);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-      return;
-    }
+        const docRef = await addDoc(collection(db, path), {
+          content: downloadURL,
+          type: 'image',
+          senderId: auth.currentUser.uid,
+          senderName: senderName,
+          senderPhotoURL: senderPhotoURL,
+          createdAt: serverTimestamp(),
+          fileName: stagedFile.name,
+          fileSize: stagedFile.size,
+          ...(textPayload.trim() && { caption: textPayload }),
+          ...(replyPayload && { replyTo: replyPayload })
+        });
+        
+        clearStagedFile();
 
-    setUploading(true);
-    setUploadProgress(0);
-    setError(null);
-    const path = `channels/${channel.id}/messages`;
-    
-    console.log(`[STORAGE] Starting upload for file: ${file.name}, type: ${file.type}`);
-    
-    try {
-      // 1. Upload to ImgBB (for images) or show error for others
-      if (!file.type.startsWith('image/')) {
-        throw new Error('Currently only image uploads are supported via the free tier. Videos require Firebase Storage upgrade.');
+        if (isAIHeroTrigger) {
+          setIsBotTyping(true);
+          fetch('/api/messages/solution-hero', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              roomId: roomId,
+              channelId: channel.id,
+              text: textPayload,
+              imageUrl: downloadURL,
+              replyTo: replyPayload
+            })
+          }).catch(apiErr => {
+            console.error("Failed to trigger solution hero companion response (multimodal):", apiErr);
+          });
+        }
+      } else {
+        const docRef = await addDoc(collection(db, path), {
+          content: textPayload,
+          type: 'text',
+          senderId: auth.currentUser.uid,
+          senderName: senderName,
+          senderPhotoURL: senderPhotoURL,
+          createdAt: serverTimestamp(),
+          ...(replyPayload && { replyTo: replyPayload })
+        });
+
+        if (isAIHeroTrigger) {
+          setIsBotTyping(true);
+          fetch('/api/messages/solution-hero', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              roomId: roomId,
+              channelId: channel.id,
+              text: textPayload,
+              replyTo: replyPayload
+            })
+          }).catch(apiErr => {
+            console.error("Failed to trigger solution hero companion response (text-only):", apiErr);
+          });
+        }
       }
-
-      console.log('[IMGBB] Starting upload...');
-      const downloadURL = await uploadToImgBB(file);
-      console.log('[IMGBB] Upload success, URL obtained');
-
-      // 2. Create message in Firestore
-      const type = 'image';
-      
-      const senderName = auth.currentUser.displayName || auth.currentUser.email?.split('@')[0] || 'User';
-      const senderPhotoURL = auth.currentUser.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${auth.currentUser.uid}`;
-
-      await addDoc(collection(db, path), {
-        content: downloadURL,
-        type: type,
-        senderId: auth.currentUser.uid,
-        senderName: senderName,
-        senderPhotoURL: senderPhotoURL,
-        createdAt: serverTimestamp(),
-        fileName: file.name,
-        fileSize: file.size
-      });
-
-      console.log('[FIRESTORE] Message created with file URL');
-
-      // Clear the input after success
-      if (fileInputRef.current) fileInputRef.current.value = '';
     } catch (err: any) {
-      console.error('[UPLOAD_FLOW] Failed:', err);
-      let errorMessage = 'Failed to upload file.';
-      
-      if (err.code === 'storage/unauthorized') {
-        errorMessage = 'Upload failed: Permission denied. Please ensure you are signed in.';
-      } else if (err.code === 'storage/canceled') {
-        errorMessage = 'Upload canceled.';
-      } else if (err.message) {
-        errorMessage = `Upload failed: ${err.message}`;
+      console.error('[SEND_FLOW] Failed:', err);
+      let errorMessage = 'Failed to send message.';
+      if (err.message) {
+        errorMessage = `Failed: ${err.message}`;
       }
-      
       setError(errorMessage);
       
       // Handle Firebase errors
@@ -198,6 +229,40 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
       setUploading(false);
       setUploadProgress(0);
     }
+  };
+
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (isImpersonating || !file || !channel || !auth.currentUser) return;
+
+    // 10MB limit as per previous logic
+    const MAX_SIZE = 10 * 1024 * 1024;
+    if (file.size > MAX_SIZE) {
+      setError(`File size too large. Max size is ${MAX_SIZE / (1024 * 1024)}MB`);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
+    if (!file.type.startsWith('image/')) {
+      setError('Currently only image uploads are supported.');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
+    setStagedFile(file);
+    setError(null);
+
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setStagedImagePreview(reader.result as string);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const clearStagedFile = () => {
+    setStagedFile(null);
+    setStagedImagePreview(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   if (!channel) {
@@ -259,6 +324,27 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
                 isHighlighted={highlightedMessageId === message.id}
               />
             ))}
+            
+            {isBotTyping && (
+              <motion.div 
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 10 }}
+                className="flex items-center gap-3 pl-10 md:pl-12 py-2"
+              >
+                <div className="flex gap-2 items-center bg-[#5865F2]/10 border border-[#5865F2]/20 rounded-full px-4 py-1.5 shadow-sm text-xs text-[var(--text-normal)] select-none">
+                  <span className="animate-bounce">🦸‍♂️</span>
+                  <span className="font-semibold text-[#5865F2]">Solution Hero</span> 
+                  <span className="text-[var(--text-muted)]">is thinking</span>
+                  <div className="flex gap-1 items-center ml-1">
+                    <span className="w-1.5 h-1.5 bg-[#5865F2] rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
+                    <span className="w-1.5 h-1.5 bg-[#5865F2] rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
+                    <span className="w-1.5 h-1.5 bg-[#5865F2] rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
+                  </div>
+                </div>
+              </motion.div>
+            )}
+
             <div ref={scrollRef} />
           </div>
         </div>
@@ -298,8 +384,33 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
               </button>
             </motion.div>
           )}
+          {stagedImagePreview && (
+            <motion.div 
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 10 }}
+              className={`bg-[var(--bg-secondary)] p-3 rounded-t-lg border-x border-t border-[var(--border-subtle)] flex items-center justify-between gap-4 ${replyingTo ? 'border-t-0' : ''}`}
+            >
+              <div className="flex items-center gap-3">
+                <div className="relative w-16 h-16 rounded overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-tertiary)] flex-shrink-0">
+                  <img src={stagedImagePreview} alt="Staged upload preview" className="w-full h-full object-cover" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[var(--header-primary)] truncate">{stagedFile?.name}</p>
+                  <p className="text-[10px] text-[var(--text-muted)]">Image staged. Add a caption below!</p>
+                </div>
+              </div>
+              <button 
+                onClick={clearStagedFile}
+                className="text-[var(--text-muted)] hover:text-[var(--header-primary)] transition-colors p-1 hover:bg-[var(--bg-modifier-selected)] rounded-full"
+                title="Cancel upload"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </motion.div>
+          )}
         </AnimatePresence>
-        <div className={`bg-[var(--chat-input-bg)] ${replyingTo ? 'rounded-b-lg' : 'rounded-lg'} flex items-center px-3 md:px-4 py-2 md:py-2.5 group focus-within:shadow-[0_4px_20px_rgba(0,0,0,0.2)] transition-all ${isImpersonating ? 'opacity-50 cursor-not-allowed' : ''}`}>
+        <div className={`bg-[var(--chat-input-bg)] ${(replyingTo || stagedImagePreview) ? 'rounded-b-lg' : 'rounded-lg'} flex items-center px-3 md:px-4 py-2 md:py-2.5 group focus-within:shadow-[0_4px_20px_rgba(0,0,0,0.2)] transition-all ${isImpersonating ? 'opacity-50 cursor-not-allowed' : ''}`}>
           <button 
             onClick={() => !isImpersonating && fileInputRef.current?.click()}
             className="w-8 h-8 md:w-6 md:h-6 bg-[var(--text-muted)] rounded-full flex items-center justify-center text-[var(--bg-primary)] mr-2 md:mr-4 hover:bg-[var(--header-primary)] cursor-pointer disabled:opacity-50 transition-colors shrink-0"
@@ -312,9 +423,9 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
           <input 
             type="file" 
             ref={fileInputRef}
-            onChange={handleFileUpload}
+            onChange={handleFileSelect}
             className="hidden"
-            accept="image/*,video/*"
+            accept="image/*"
             disabled={isImpersonating}
           />
 
@@ -323,14 +434,14 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
               type="text" 
               value={isImpersonating ? "Messaging disabled in view-only mode" : inputText}
               onChange={(e) => setInputText(e.target.value)}
-              placeholder={isImpersonating ? "View-only restricted mode" : `Message #${channel.name}`}
+              placeholder={isImpersonating ? "View-only restricted mode" : stagedFile ? "Add an image caption..." : `Message #${channel.name}`}
               disabled={isImpersonating}
               className="w-full bg-transparent text-[var(--text-normal)] outline-none placeholder-[var(--text-muted)] py-1 md:py-1 text-sm md:text-sm italic"
             />
             <button 
               type="submit" 
-              disabled={!inputText.trim() || uploading || isImpersonating}
-              className={`ml-2 md:ml-4 flex items-center justify-center transition-all ${inputText.trim() ? 'text-[#5865F2]' : 'text-[var(--text-muted)]'} hover:text-[var(--header-primary)] disabled:opacity-30 p-1 md:p-0`}
+              disabled={(!inputText.trim() && !stagedFile) || uploading || isImpersonating}
+              className={`ml-2 md:ml-4 flex items-center justify-center transition-all ${(inputText.trim() || stagedFile) ? 'text-[#5865F2]' : 'text-[var(--text-muted)]'} hover:text-[var(--header-primary)] disabled:opacity-30 p-1 md:p-0`}
             >
               {isImpersonating ? (
                 <ShieldAlert className="w-5 h-5 text-[#ED4245]" />

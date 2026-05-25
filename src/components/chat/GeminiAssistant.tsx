@@ -14,6 +14,8 @@ interface AIChatMessage {
   text: string;
 }
 
+const BASE_URL = (import.meta as any).env?.PROD ? 'https://study-eco.onrender.com' : '';
+
 export default function GeminiAssistant({ onClose, recentMessages }: GeminiAssistantProps) {
   const [inputText, setInputText] = useState('');
   const [chatHistory, setChatHistory] = useState<AIChatMessage[]>([]);
@@ -58,7 +60,7 @@ export default function GeminiAssistant({ onClose, recentMessages }: GeminiAssis
       - Be concise but thorough.
       - DO NOT use LaTeX. Use plain text or standard Markdown symbols for any technical notation.`;
 
-      const response = await fetch('/api/gemini', {
+      const response = await fetch(`${BASE_URL}/api/gemini`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

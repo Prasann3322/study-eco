@@ -11,10 +11,13 @@ import {
   Menu,
   X,
   Sun,
-  Moon
+  Moon,
+  FolderOpen
 } from 'lucide-react';
-import { auth } from '../../lib/firebase';
+import { auth, db } from '../../lib/firebase';
 import { signOut } from 'firebase/auth';
+import { useAuth } from '../../context/AuthContext';
+import { collection, getDocs } from 'firebase/firestore';
 
 interface AdminLayoutProps {
   children: React.ReactNode;
@@ -23,9 +26,27 @@ interface AdminLayoutProps {
 export default function AdminLayout({ children }: AdminLayoutProps) {
   const navigate = useNavigate();
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const { roomId, isSuperAdmin, setRoomId } = useAuth();
+  const [rooms, setRooms] = useState<string[]>([]);
   const [isLightMode, setIsLightMode] = useState(() => {
     return localStorage.getItem('admin-theme') === 'light';
   });
+
+  useEffect(() => {
+    if (isSuperAdmin) {
+      const fetchRooms = async () => {
+        try {
+          const snap = await getDocs(collection(db, 'rooms'));
+          const rList = snap.docs.map(doc => doc.id);
+          if (!rList.includes('global')) rList.unshift('global');
+          setRooms(rList);
+        } catch (err) {
+          console.error("Error fetching rooms for super admin selector:", err);
+        }
+      };
+      fetchRooms();
+    }
+  }, [isSuperAdmin]);
 
   useEffect(() => {
     if (isLightMode) {
@@ -88,6 +109,27 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
             </div>
             <span className="font-bold text-xl tracking-tight text-[var(--header-primary)]">Admin<span className="text-[#5865F2]">Suite</span></span>
           </div>
+
+          {/* Active Room ID and Super Admin Swapper */}
+          {isSuperAdmin ? (
+            <div className="mx-2 mb-6 bg-[var(--bg-tertiary)] p-3 rounded-xl border border-[var(--border-subtle)]">
+              <span className="text-[9px] font-black text-[#5865F2] uppercase tracking-wider block mb-2">👑 Super Admin Workspace</span>
+              <select 
+                value={roomId || ''} 
+                onChange={(e) => setRoomId(e.target.value || null)}
+                className="w-full bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-lg text-xs font-bold font-mono py-1.5 px-2 text-[var(--text-normal)] focus:outline-none focus:border-[#5865F2] transition-colors"
+              >
+                {rooms.map(r => (
+                  <option key={r} value={r} className="font-mono">{r}</option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div className="mx-2 mb-6 px-4 py-3 bg-[var(--bg-tertiary)] rounded-xl border border-[var(--border-subtle)] flex flex-col gap-1">
+              <span className="text-[8px] font-black text-[var(--text-muted)] uppercase tracking-widest leading-none">Active Room ID</span>
+              <span className="text-xs font-bold text-[var(--text-normal)] font-mono truncate">{roomId || 'N/A'}</span>
+            </div>
+          )}
 
           <nav className="space-y-1 mt-12 lg:mt-0">
             <div className="hidden lg:flex items-center justify-between px-4 mb-4">

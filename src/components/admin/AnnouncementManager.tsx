@@ -11,6 +11,7 @@ import {
   Tractor
 } from 'lucide-react';
 import { format } from 'date-fns';
+import { useAuth } from '../../context/AuthContext';
 
 export default function AnnouncementManager() {
   const [announcements, setAnnouncements] = useState<any[]>([]);
@@ -18,14 +19,19 @@ export default function AnnouncementManager() {
   const [content, setContent] = useState('');
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const { roomId } = useAuth();
 
   useEffect(() => {
-    fetchAnnouncements();
-  }, []);
+    if (roomId) {
+      fetchAnnouncements();
+    }
+  }, [roomId]);
 
   const fetchAnnouncements = async () => {
+    if (!roomId) return;
     try {
-      const q = query(collection(db, 'announcements'), orderBy('createdAt', 'desc'));
+      const q = query(collection(db, 'rooms', roomId, 'announcements'), orderBy('createdAt', 'desc'));
       const snap = await getDocs(q);
       setAnnouncements(snap.docs.map(d => ({ id: d.id, ...d.data() })));
     } catch (err) {
@@ -35,11 +41,11 @@ export default function AnnouncementManager() {
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !content.trim()) return;
+    if (!title.trim() || !content.trim() || !roomId) return;
 
     setLoading(true);
     try {
-      await addDoc(collection(db, 'announcements'), {
+      await addDoc(collection(db, 'rooms', roomId, 'announcements'), {
         title: title.trim(),
         content: content.trim(),
         authorId: auth.currentUser?.uid,
@@ -59,9 +65,10 @@ export default function AnnouncementManager() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm('Are you sure you want to delete this announcement?')) return;
+    if (!roomId) return;
     try {
-      await deleteDoc(doc(db, 'announcements', id));
+      await deleteDoc(doc(db, 'rooms', roomId, 'announcements', id));
+      setConfirmDeleteId(null);
       fetchAnnouncements();
     } catch (err) {
       console.error('Error deleting announcement:', err);
@@ -144,14 +151,31 @@ export default function AnnouncementManager() {
             <div className="space-y-3 md:space-y-4">
               {announcements.map((a) => (
                 <div key={a.id} className="p-4 md:p-5 bg-[var(--bg-primary)] rounded-xl border border-[var(--border-subtle)] hover:bg-[var(--bg-modifier-hover)] transition-all group">
-                  <div className="flex items-start justify-between mb-2">
+                  <div className="flex items-start justify-between mb-2 gap-4">
                     <h4 className="font-bold text-sm md:text-base text-[var(--text-normal)] leading-tight">{a.title}</h4>
-                    <button 
-                      onClick={() => handleDelete(a.id)}
-                      className="opacity-100 lg:opacity-0 lg:group-hover:opacity-100 p-1.5 md:p-2 text-[#ED4245] hover:bg-[#ED4245]/10 rounded-lg transition-all"
-                    >
-                      <Trash2 className="w-3.5 h-3.5 md:w-4 md:h-4" />
-                    </button>
+                    {confirmDeleteId === a.id ? (
+                      <div className="flex items-center gap-1.5 shrink-0 animate-fade-in">
+                        <button
+                          onClick={() => handleDelete(a.id)}
+                          className="px-2 py-1 bg-[#ED4245] hover:bg-[#C03537] text-white rounded text-[10px] font-bold transition-all"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-2 py-1 bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] border border-[var(--border-subtle)] rounded text-[10px] font-bold transition-all"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button 
+                        onClick={() => setConfirmDeleteId(a.id)}
+                        className="opacity-100 lg:opacity-0 lg:group-hover:opacity-100 p-1.5 md:p-2 text-[#ED4245] hover:bg-[#ED4245]/10 rounded-lg transition-all shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 md:w-4 md:h-4" />
+                      </button>
+                    )}
                   </div>
                   <p className="text-xs md:text-sm text-[var(--text-muted)] mb-3 md:mb-4 line-clamp-3 leading-relaxed">{a.content}</p>
                   <div className="flex items-center justify-between pt-3 md:pt-4 border-t border-[var(--border-subtle)]">

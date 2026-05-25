@@ -17,7 +17,7 @@ interface SidebarProps {
 
 export default function Sidebar({ channels, activeChannelId, onChannelSelect }: SidebarProps) {
   const navigate = useNavigate();
-  const { user: authUser, impersonatedUser } = useAuth();
+  const { user: authUser, impersonatedUser, roomId } = useAuth();
   const user = impersonatedUser || authUser;
   const { unreadCounts, mentions, markAsRead, requestPermission, notificationsEnabled } = useNotificationContext();
   const [currentUserProfile, setCurrentUserProfile] = useState<any>(null);
@@ -66,10 +66,10 @@ export default function Sidebar({ channels, activeChannelId, onChannelSelect }: 
 
   const handleCreateChannel = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newChannelName.trim()) return;
+    if (!newChannelName.trim() || !roomId) return;
 
     setLoading(true);
-    const path = 'channels';
+    const path = `rooms/${roomId}/channels`;
     try {
       const docRef = await addDoc(collection(db, path), {
         name: newChannelName.toLowerCase().replace(/\s+/g, '-'),
@@ -88,12 +88,12 @@ export default function Sidebar({ channels, activeChannelId, onChannelSelect }: 
   };
 
   const handleUpdateChannelName = async (channelId: string) => {
-    if (!editingName.trim()) {
+    if (!editingName.trim() || !roomId) {
       setEditingChannelId(null);
       return;
     }
 
-    const path = `channels/${channelId}`;
+    const path = `rooms/${roomId}/channels/${channelId}`;
     try {
       await updateDoc(doc(db, path), {
         name: editingName.toLowerCase().replace(/\s+/g, '-'),
@@ -196,6 +196,9 @@ export default function Sidebar({ channels, activeChannelId, onChannelSelect }: 
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
+                    {unreadCounts[channel.id] > 0 && activeChannelId !== channel.id && (
+                      <div className="w-2.5 h-2.5 bg-[#F23F43] rounded-full shrink-0 animate-pulse" />
+                    )}
                     {mentions[channel.id] > 0 && activeChannelId !== channel.id && (
                       <div className="bg-[#F23F43] text-white text-[10px] font-bold px-2 py-0.5 rounded-full min-w-[20px] text-center">
                         {mentions[channel.id]}

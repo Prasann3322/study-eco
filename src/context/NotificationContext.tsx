@@ -14,7 +14,10 @@ interface NotificationContextType {
   markAnnouncementsAsRead: () => Promise<void>;
   notificationsEnabled: boolean;
   soundsEnabled: boolean;
+  activeChannelId: string | null;
+  setActiveChannelId: (channelId: string | null) => void;
   requestPermission: () => Promise<void>;
+  registerNavigate: (navFn: (path: string) => void) => void;
 }
 
 const NotificationContext = createContext<NotificationContextType | undefined>(undefined);
@@ -25,18 +28,24 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   const [hasNewAnnouncement, setHasNewAnnouncement] = useState(false);
   const [lastReadTimes, setLastReadTimes] = useState<Record<string, number>>({});
   const [isLastReadReady, setIsLastReadReady] = useState(false);
+  const [activeChannelId, setActiveChannelId] = useState<string | null>(null);
+  const navigateRef = React.useRef<((path: string) => void) | null>(null);
   const processedMessageIds = React.useRef<Set<string>>(new Set());
   const sessionStartTime = React.useRef<number>(Date.now() + 2000); // 2 second grace period after reload
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
   const [soundsEnabled, setSoundsEnabled] = useState(true);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+
+  const registerNavigate = useCallback((navFn: (path: string) => void) => {
+    navigateRef.current = navFn;
+  }, []);
   
-  const { user: authUser, impersonatedUser } = useAuth();
+  const { user: authUser, impersonatedUser, roomId, loading } = useAuth();
   const user = impersonatedUser || authUser;
 
   // Sync user settings
   useEffect(() => {
-    if (!user) return;
+    if (!user || loading) return;
     const unsub = onSnapshot(doc(db, 'users', user.uid), (snap) => {
       if (snap.exists()) {
         const data = snap.data() as UserProfile;
@@ -49,11 +58,11 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       console.error("Profile sync error:", err);
     });
     return () => unsub();
-  }, [user]);
+  }, [user, loading]);
 
   // Sync last read times
   useEffect(() => {
-    if (!user) return;
+    if (!user || loading) return;
     const path = `users/${user.uid}/lastRead`;
     const unsub = onSnapshot(collection(db, path), (snap) => {
       const times: Record<string, number> = {};
@@ -66,7 +75,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       handleFirestoreError(err, OperationType.LIST, path);
     });
     return () => unsub();
-  }, [user]);
+  }, [user, loading]);
 
   const requestPermission = async () => {
     if (typeof Notification !== 'undefined') {
@@ -114,12 +123,12 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
   // Handle new messages globally (for unread badges and sounds)
   useEffect(() => {
-    if (!user || !isLastReadReady) return;
+    if (!user || !isLastReadReady || !roomId || loading) return;
 
     const unsubscribeList: Map<string, () => void> = new Map();
 
     const setupListeners = async () => {
-       const channelsPath = 'channels';
+       const channelsPath = `rooms/${roomId}/channels`;
        const unsubChannels = onSnapshot(query(collection(db, channelsPath)), (snap) => {
          // Only add listeners for new channels, don't clear all every time
          const currentChannelIds = new Set(snap.docs.map(doc => doc.id));
@@ -136,7 +145,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
            const channelId = channelDoc.id;
            if (unsubscribeList.has(channelId)) return;
 
-           const messagesPath = `channels/${channelId}/messages`;
+           const messagesPath = `rooms/${roomId}/channels/${channelId}/messages`;
            const q = query(
              collection(db, messagesPath),
              orderBy('createdAt', 'desc'),
@@ -177,10 +186,44 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
                 // ONLY trigger push/sounds for messages after app opened
                 if (createdAt > sessionStartTime.current) {
-                  if (notificationsEnabled && document.visibilityState !== 'visible') {
-                    new Notification(isMention ? `Mention in #${channelDoc.data().name}` : `New Message in #${channelDoc.data().name}`, {
-                      body: `${msg.senderName}: ${msg.content}`,
-                    });
+                  const isGranted = typeof Notification !== 'undefined' && Notification.permission === 'granted';
+                  const isNotSender = msg.senderId !== user.uid;
+                  const isNotActiveChannel = channelId !== activeChannelId;
+
+                  if (isGranted && isNotSender && isNotActiveChannel && notificationsEnabled) {
+                    const channelName = channelDoc.data().name;
+                    const title = `${msg.senderName} in #${channelName}`;
+                    
+                    let body = '';
+                    if (msg.type === 'image') {
+                      body = msg.caption ? `[Image] ${msg.caption}` : '[Sent an image]';
+                    } else if (msg.type === 'video') {
+                      body = msg.caption ? `[Video] ${msg.caption}` : '[Sent a video]';
+                    } else {
+                      body = msg.content || '';
+                    }
+
+                    const icon = msg.senderPhotoURL || 'https://api.dicebear.com/7.x/bottts/svg?seed=study-eco';
+
+                    try {
+                      const notificationInstance = new Notification(title, {
+                        body,
+                        icon,
+                        tag: channelId
+                      });
+
+                      notificationInstance.onclick = (e) => {
+                        e.preventDefault();
+                        window.focus();
+                        if (navigateRef.current) {
+                          navigateRef.current(`/channel/${channelId}`);
+                        } else {
+                          window.location.href = `/channel/${channelId}`;
+                        }
+                      };
+                    } catch (err) {
+                      console.error("Failed to construct or trigger native notification:", err);
+                    }
                   }
                   soundService.play(isMention ? SOUNDS.MENTION : SOUNDS.MESSAGE);
                 }
@@ -201,7 +244,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     setupListeners().then(unsub => { globalUnsub = unsub; });
 
     // Listen for announcements
-    const annPath = 'announcements';
+    const annPath = `rooms/${roomId}/announcements`;
     const qAnnouncements = query(collection(db, annPath), orderBy('createdAt', 'desc'), limit(1));
     const unsubAnnouncements = onSnapshot(qAnnouncements, (snap) => {
       if (snap.empty) return;
@@ -238,7 +281,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       unsubscribeList.forEach(u => u());
       unsubAnnouncements();
     };
-  }, [user, lastReadTimes, isLastReadReady, notificationsEnabled, userProfile]);
+  }, [user, lastReadTimes, isLastReadReady, notificationsEnabled, userProfile, activeChannelId, loading]);
 
   return (
     <NotificationContext.Provider value={{ 
@@ -249,7 +292,10 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       markAnnouncementsAsRead,
       notificationsEnabled, 
       soundsEnabled,
-      requestPermission
+      activeChannelId,
+      setActiveChannelId,
+      requestPermission,
+      registerNavigate
     }}>
       {children}
     </NotificationContext.Provider>

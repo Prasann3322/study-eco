@@ -7,6 +7,7 @@ import { doc, updateDoc, onSnapshot, deleteDoc } from 'firebase/firestore';
 import { filterContent } from '../../lib/profanity-filter';
 import { motion, AnimatePresence } from 'motion/react';
 import { useAuth } from '../../context/AuthContext';
+import Markdown from 'react-markdown';
 
 interface ChatMessageProps {
   message: Message;
@@ -37,6 +38,16 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
   const [showConfirmDelete, setShowConfirmDelete] = useState(false);
   const [senderProfile, setSenderProfile] = useState<UserProfile | null>(null);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [isActionBarOpen, setIsActionBarOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isActionBarOpen) return;
+    const handleGlobalClick = () => {
+      setIsActionBarOpen(false);
+    };
+    window.addEventListener('click', handleGlobalClick);
+    return () => window.removeEventListener('click', handleGlobalClick);
+  }, [isActionBarOpen]);
 
   useEffect(() => {
     if (!message.senderId) return;
@@ -51,6 +62,10 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
   const displayContent = isProfanityFilterEnabled && message.type === 'text' 
     ? filterContent(message.content).content 
     : message.content;
+
+  const displayCaption = isProfanityFilterEnabled && message.caption
+    ? filterContent(message.caption).content
+    : message.caption;
 
   const displayReplyContent = isProfanityFilterEnabled && message.replyTo
     ? filterContent(message.replyTo.content).content
@@ -172,8 +187,13 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
                 {senderProfile?.displayName || message.senderName}
               </span>
               {message.isAdminMessage && (
-                <span className="px-1.5 py-0.5 bg-[#5865F2] text-white text-[8px] font-black uppercase tracking-widest rounded-md shadow-sm">
+                <span className="px-1.5 py-0.5 bg-[#5865F2] text-white text-[8px] font-black uppercase tracking-widest rounded-md shadow-sm border border-[#5865F2]/20">
                   Admin
+                </span>
+              )}
+              {message.isBot && (
+                <span className="px-1.5 py-0.5 bg-[#5865F2] text-white text-[8px] font-black uppercase tracking-widest rounded-md shadow-sm border border-[#5865F2]/20 font-bold flex items-center gap-0.5 animate-pulse">
+                  🤖 AI HERO
                 </span>
               )}
             </div>
@@ -181,12 +201,18 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
 
           {/* Bubble */}
           <div 
-            className={`relative p-2.5 md:p-3 shadow-sm transition-all group-hover:shadow-md ${
+            onClick={(e) => {
+              e.stopPropagation();
+              setIsActionBarOpen(prev => !prev);
+            }}
+            className={`relative p-2.5 md:p-3 shadow-sm transition-all group-hover:shadow-md cursor-pointer ${
               isMe 
                 ? 'bg-[#5865F2] text-white rounded-xl md:rounded-2xl rounded-tr-none hover:bg-[#4752C4]' 
-                : message.isAdminMessage
-                  ? 'bg-[#5865F2]/15 text-[var(--chat-bubble-text)] rounded-xl md:rounded-2xl rounded-tl-none border-2 border-[#5865F2]/40 ring-1 ring-[#5865F2]/10 shadow-[0_0_15px_-5px_rgba(88,101,242,0.4)]'
-                  : 'bg-[var(--chat-bubble-bg)] text-[var(--chat-bubble-text)] rounded-xl md:rounded-2xl rounded-tl-none hover:bg-[var(--chat-bubble-bg-hover)]'
+                : message.isBot
+                  ? 'bg-[#5865F2]/10 text-[var(--chat-bubble-text)] rounded-xl md:rounded-2xl rounded-tl-none border border-[#5865F2]/30 shadow-[0_2px_10px_rgba(88,101,242,0.15)] overflow-hidden ring-1 ring-[#5865F2]/5'
+                  : message.isAdminMessage
+                    ? 'bg-[#5865F2]/15 text-[var(--chat-bubble-text)] rounded-xl md:rounded-2xl rounded-tl-none border-2 border-[#5865F2]/40 ring-1 ring-[#5865F2]/10 shadow-[0_0_15px_-5px_rgba(88,101,242,0.4)]'
+                    : 'bg-[var(--chat-bubble-bg)] text-[var(--chat-bubble-text)] rounded-xl md:rounded-2xl rounded-tl-none hover:bg-[var(--chat-bubble-bg-hover)]'
             }`}
           >
             {message.isAdminMessage && !isMe && (
@@ -195,25 +221,44 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
               </div>
             )}
             {/* Hover/Tap Actions Bar */}
-            <div className={`absolute ${isMe ? 'right-0 -top-8' : 'left-0 -top-8'} bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-full flex items-center shadow-lg opacity-0 group-hover:opacity-100 transition-opacity z-10 scale-90 md:scale-90 origin-bottom overflow-hidden`}>
+            <div 
+              onClick={(e) => e.stopPropagation()}
+              className={`absolute ${isMe ? 'right-0 -top-8' : 'left-0 -top-8'} bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-full flex items-center shadow-lg transition-all z-10 scale-95 md:scale-90 origin-bottom overflow-hidden ${
+                isActionBarOpen 
+                  ? 'opacity-100 scale-100 pointer-events-auto' 
+                  : 'opacity-0 pointer-events-none md:group-hover:opacity-100 md:group-hover:pointer-events-auto'
+              }`}
+            >
               <button 
-                onClick={() => setShowEmojiPicker(!showEmojiPicker)}
-                className="p-2 md:p-1.5 hover:bg-[var(--bg-modifier-selected)] text-[var(--text-muted)] hover:text-[var(--header-primary)] transition-colors"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowEmojiPicker(!showEmojiPicker);
+                  setIsActionBarOpen(false);
+                }}
+                className="p-2.5 md:p-1.5 hover:bg-[var(--bg-modifier-selected)] text-[var(--text-muted)] hover:text-[var(--header-primary)] transition-colors"
                 title="Add Reaction"
               >
                 <Smile className="w-5 h-5 md:w-4 md:h-4" />
               </button>
               <button 
-                onClick={onReply}
-                className="p-2 md:p-1.5 hover:bg-[var(--bg-modifier-selected)] text-[var(--text-muted)] hover:text-[var(--header-primary)] transition-colors"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onReply();
+                  setIsActionBarOpen(false);
+                }}
+                className="p-2.5 md:p-1.5 hover:bg-[var(--bg-modifier-selected)] text-[var(--text-muted)] hover:text-[var(--header-primary)] transition-colors"
                 title="Reply"
               >
                 <Reply className="w-5 h-5 md:w-4 md:h-4" />
               </button>
               {isMe && (
                 <button 
-                  onClick={() => setShowConfirmDelete(true)}
-                  className="p-2 md:p-1.5 hover:bg-[#F23F43]/10 text-[#F23F43] transition-colors"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowConfirmDelete(true);
+                    setIsActionBarOpen(false);
+                  }}
+                  className="p-2.5 md:p-1.5 hover:bg-[#F23F43]/10 text-[#F23F43] transition-colors"
                   title="Delete Message"
                 >
                   <Trash2 className="w-5 h-5 md:w-4 md:h-4" />
@@ -224,22 +269,60 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
             {/* Content Rendering */}
             <div className="break-words text-[15px] selection:bg-white/20">
               {message.type === 'image' ? (
-                <div 
-                  className="rounded-lg overflow-hidden max-w-sm cursor-pointer border border-white/10"
-                  onClick={() => setIsPreviewOpen(true)}
-                >
-                  <img 
-                    src={message.content} 
-                    alt="Upload" 
-                    className="max-h-[300px] w-full object-contain block hover:opacity-90 transition-all"
-                  />
+                <div className="flex flex-col gap-2">
+                  <div 
+                    className="rounded-lg overflow-hidden max-w-sm cursor-pointer border border-white/10"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setIsPreviewOpen(true);
+                    }}
+                  >
+                    <img 
+                      src={message.content} 
+                      alt="Upload" 
+                      className="max-h-[300px] w-full object-contain block hover:opacity-90 transition-all"
+                    />
+                  </div>
+                  {displayCaption && (
+                    <div className="markdown-body select-text font-sans text-sm md:text-[15px] text-[var(--chat-bubble-text)] mt-1.5 leading-normal">
+                      <Markdown
+                        components={{
+                          p: ({ children }) => <p className="mb-1.5 last:mb-0 leading-normal">{children}</p>,
+                          h1: ({ children }) => <h1 className="text-sm font-extrabold mt-2.5 mb-1 block first:mt-0 text-[var(--chat-bubble-text)]">{children}</h1>,
+                          h2: ({ children }) => <h2 className="text-xs font-bold mt-2 mb-0.5 block first:mt-0 text-[var(--chat-bubble-text)]">{children}</h2>,
+                          h3: ({ children }) => <h3 className="text-xs font-semibold mt-1.5 mb-0.5 block first:mt-0 text-[var(--chat-bubble-text)]/95">{children}</h3>,
+                          ul: ({ children }) => <ul className="list-disc pl-4 my-1 space-y-0.5 block">{children}</ul>,
+                          ol: ({ children }) => <ol className="list-decimal pl-4 my-1 space-y-0.5 block">{children}</ol>,
+                          li: ({ children }) => <li className="leading-normal">{children}</li>,
+                          code: ({ children }) => <code className="bg-black/25 px-1.5 py-0.5 rounded font-mono text-xs text-[#E3E5E8]">{children}</code>
+                        }}
+                      >
+                        {displayCaption}
+                      </Markdown>
+                    </div>
+                  )}
                 </div>
               ) : message.type === 'video' ? (
                 <div className="rounded-lg overflow-hidden max-w-sm bg-black/20">
                   <video src={message.content} controls className="w-full h-auto" />
                 </div>
               ) : (
-                <p className="leading-normal">{displayContent}</p>
+                <div className="markdown-body select-text font-sans text-[15px] text-[var(--chat-bubble-text)] leading-normal">
+                  <Markdown
+                    components={{
+                      p: ({ children }) => <p className="mb-1.5 last:mb-0 leading-normal">{children}</p>,
+                      h1: ({ children }) => <h1 className="text-base font-extrabold mt-2.5 mb-1 block first:mt-0 text-[var(--chat-bubble-text)]">{children}</h1>,
+                      h2: ({ children }) => <h2 className="text-sm font-bold mt-2 mb-0.5 block first:mt-0 text-[var(--chat-bubble-text)]">{children}</h2>,
+                      h3: ({ children }) => <h3 className="text-xs font-bold mt-1.5 mb-0.5 block first:mt-0 text-[var(--chat-bubble-text)]/95">{children}</h3>,
+                      ul: ({ children }) => <ul className="list-disc pl-4 my-1 space-y-0.5 block">{children}</ul>,
+                      ol: ({ children }) => <ol className="list-decimal pl-4 my-1 space-y-0.5 block">{children}</ol>,
+                      li: ({ children }) => <li className="leading-normal">{children}</li>,
+                      code: ({ children }) => <code className="bg-black/25 px-1.5 py-0.5 rounded font-mono text-xs text-[#E3E5E8]">{children}</code>
+                    }}
+                  >
+                    {displayContent}
+                  </Markdown>
+                </div>
               )}
             </div>
 

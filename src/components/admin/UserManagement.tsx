@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { db } from '../../lib/firebase';
-import { collection, query, getDocs, orderBy, where } from 'firebase/firestore';
+import { collection, query, getDocs, orderBy, where, deleteDoc, doc } from 'firebase/firestore';
 import { 
   Search, 
   User, 
@@ -9,7 +9,8 @@ import {
   ExternalLink,
   Filter,
   MoreVertical,
-  LogIn
+  LogIn,
+  Trash2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -20,24 +21,47 @@ export default function UserManagement() {
   const [users, setUsers] = useState<any[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [loading, setLoading] = useState(true);
-  const { impersonate } = useAuth();
+  const { impersonate, roomId } = useAuth();
   const navigate = useNavigate();
 
-  useEffect(() => {
-    // ... same useEffect content ...
-    const fetchUsers = async () => {
-      try {
-        const snap = await getDocs(query(collection(db, 'users'), orderBy('lastSeen', 'desc')));
-        setUsers(snap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-      } catch (err) {
-        console.error('Error fetching users:', err);
-      } finally {
-        setLoading(false);
-      }
-    };
+  const fetchUsers = async () => {
+    if (!roomId) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const snap = await getDocs(query(collection(db, 'users'), where('roomId', '==', roomId)));
+      const fetchedUsers = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      // Sort in memory by lastSeen desc (handling Firestore timestamp)
+      fetchedUsers.sort((a: any, b: any) => {
+        const aTime = a.lastSeen?.toDate ? a.lastSeen.toDate().getTime() : (a.lastSeen ? new Date(a.lastSeen).getTime() : 0);
+        const bTime = b.lastSeen?.toDate ? b.lastSeen.toDate().getTime() : (b.lastSeen ? new Date(b.lastSeen).getTime() : 0);
+        return bTime - aTime;
+      });
+      setUsers(fetchedUsers);
+    } catch (err) {
+      console.error('Error fetching users:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
 
+  useEffect(() => {
     fetchUsers();
-  }, []);
+  }, [roomId]);
+
+  const handleDeleteUser = async (userId: string, userDisplayName: string) => {
+    if (window.confirm(`Are you sure you want to delete "${userDisplayName}" from this room? This cannot be undone.`)) {
+      try {
+        await deleteDoc(doc(db, 'users', userId));
+        fetchUsers();
+      } catch (err) {
+        console.error("Error deleting user:", err);
+        alert("Failed to delete user document: Access denied.");
+      }
+    }
+  };
 
   const handleImpersonate = (user: any) => {
     impersonate({
@@ -138,6 +162,13 @@ export default function UserManagement() {
               >
                 Manage
               </Link>
+              <button 
+                onClick={() => handleDeleteUser(user.id, user.displayName)}
+                className="py-2 px-3 bg-[#ED4245]/10 text-[#ED4245] hover:bg-[#ED4245] hover:text-white rounded-lg text-[10px] font-black uppercase tracking-widest text-center transition-all flex items-center justify-center shrink-0"
+                title="Delete User"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
             </div>
           </div>
         ))}
@@ -208,6 +239,14 @@ export default function UserManagement() {
                       >
                         Manage
                       </Link>
+                      <button 
+                        onClick={() => handleDeleteUser(user.id, user.displayName)}
+                        className="px-2 md:px-3 py-1 md:py-1.5 bg-[#ED4245]/10 text-[#ED4245] hover:bg-[#ED4245] hover:text-white rounded-lg transition-all text-[9px] md:text-[10px] font-black uppercase tracking-wider flex items-center gap-1"
+                        title="Delete User"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        Delete
+                      </button>
                     </div>
                   </td>
                 </tr>

@@ -9,6 +9,9 @@
     "start": "node dist/server.cjs",
     "lint": "tsc --noEmit"
   },
+  "overrides": {
+    "node-domexception": "file:./server/lib/node-domexception-mock"
+  },
   "dependencies": {
     "@google/genai": "^1.29.0",
     "@tailwindcss/vite": "^4.1.14",

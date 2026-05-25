@@ -30,7 +30,11 @@ export interface Message {
   senderPhotoURL?: string;
   createdAt: Timestamp;
   isAdminMessage?: boolean;
+  isBot?: boolean;
   reactions?: Record<string, string[]>; // emoji -> array of userIds
+  fileName?: string;
+  fileSize?: number;
+  caption?: string;
   replyTo?: {
     id: string;
     content: string;

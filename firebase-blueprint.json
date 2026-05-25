@@ -86,15 +86,17 @@
       "schema": {
         "type": "object",
         "properties": {
-          "ankiRevision": { "type": "integer" },
+          "flashcardsRevision": { "type": "integer" },
           "practiceQuestions": { "type": "integer" },
           "studyHours": { "type": "number" },
+          "testMaxMarks": { "type": "number" },
+          "testObtainedMarks": { "type": "number" },
           "dailyPointScore": { "type": "integer" },
           "scoreBreakdown": {
             "type": "object",
             "properties": {
               "tasks": { "type": "integer" },
-              "anki": { "type": "integer" },
+              "flashcards": { "type": "integer" },
               "questions": { "type": "integer" },
               "hours": { "type": "integer" }
             }
@@ -105,7 +107,7 @@
           "userDisplayName": { "type": "string" },
           "userPhotoURL": { "type": "string" }
         },
-        "required": ["ankiRevision", "practiceQuestions", "studyHours", "updatedAt", "dailyPointScore", "userId"]
+        "required": ["flashcardsRevision", "practiceQuestions", "studyHours", "updatedAt", "dailyPointScore", "userId"]
       },
       "description": "Daily revision performance stats"
     },

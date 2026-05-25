@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { db } from '../../lib/firebase';
-import { collection, query, getDocs, limit, orderBy } from 'firebase/firestore';
+import { collection, query, getDocs, limit, orderBy, where } from 'firebase/firestore';
 import { 
   Users, 
   CheckCircle2, 
@@ -22,6 +22,7 @@ import {
   AreaChart,
   Area
 } from 'recharts';
+import { useAuth } from '../../context/AuthContext';
 
 export default function AdminDashboard() {
   const [stats, setStats] = useState({
@@ -33,26 +34,38 @@ export default function AdminDashboard() {
   const [recentUsers, setRecentUsers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [chartData, setChartData] = useState<any[]>([]);
+  const { roomId } = useAuth();
 
   useEffect(() => {
-    // ... same useEffect content ...
     const fetchStats = async () => {
+      if (!roomId) {
+        setLoading(false);
+        return;
+      }
       try {
-        const usersSnap = await getDocs(collection(db, 'users'));
-        const recentSnap = await getDocs(query(collection(db, 'users'), orderBy('lastSeen', 'desc'), limit(5)));
+        // Query users belong to this admin's room
+        const usersSnap = await getDocs(query(collection(db, 'users'), where('roomId', '==', roomId)));
+        const allRoomUsers = usersSnap.docs.map(doc => ({ id: doc.id, ...doc.data() as any }));
+
+        // Sort room users in memory by lastSeen desc for recent login block
+        const sortedRoomUsers = [...allRoomUsers].sort((a, b) => {
+          const aTime = a.lastSeen?.toDate ? a.lastSeen.toDate().getTime() : (a.lastSeen ? new Date(a.lastSeen).getTime() : 0);
+          const bTime = b.lastSeen?.toDate ? b.lastSeen.toDate().getTime() : (b.lastSeen ? new Date(b.lastSeen).getTime() : 0);
+          return bTime - aTime;
+        });
+        const recentUsersList = sortedRoomUsers.slice(0, 5);
         
-        // Fetch all channels to count messages
-        const channelsSnap = await getDocs(collection(db, 'channels'));
+        // Fetch room channels to count messages
+        const channelsSnap = await getDocs(collection(db, 'rooms', roomId, 'channels'));
         let totalMessages = 0;
         
-        // This is a bit heavy but okay for an admin panel with limited channels
         for (const channelDoc of channelsSnap.docs) {
-          const messagesSnap = await getDocs(collection(db, 'channels', channelDoc.id, 'messages'));
+          const messagesSnap = await getDocs(collection(db, 'rooms', roomId, 'channels', channelDoc.id, 'messages'));
           totalMessages += messagesSnap.size;
         }
 
-        // Fetch globalDailyStats to get task completion and chart data
-        const statsSnap = await getDocs(collection(db, 'globalDailyStats'));
+        // Fetch room-specific globalDailyStats to get task completion and chart data
+        const statsSnap = await getDocs(collection(db, 'rooms', roomId, 'globalDailyStats'));
         let totalTasks = 0;
         const dailyDataMap = new Map();
 
@@ -83,16 +96,16 @@ export default function AdminDashboard() {
         setChartData(orderedChartData);
 
         setStats({
-          totalUsers: usersSnap.size,
+          totalUsers: allRoomUsers.length,
           totalTasks: totalTasks,
           totalMessages: totalMessages,
-          activeToday: usersSnap.docs.filter(doc => {
-            const lastSeen = doc.data().lastSeen?.toDate();
+          activeToday: allRoomUsers.filter(user => {
+            const lastSeen = user.lastSeen?.toDate ? user.lastSeen.toDate() : (user.lastSeen ? new Date(user.lastSeen) : null);
             return lastSeen && new Date().getTime() - lastSeen.getTime() < 24 * 60 * 60 * 1000;
           }).length
         });
 
-        setRecentUsers(recentSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+        setRecentUsers(recentUsersList);
       } catch (err) {
         console.error('Error fetching admin stats:', err);
       } finally {
@@ -101,13 +114,18 @@ export default function AdminDashboard() {
     };
 
     fetchStats();
-  }, []);
+  }, [roomId]);
 
   return (
     <div className="p-4 md:p-8 overflow-x-hidden">
       <header className="mb-6 md:mb-10">
-        <h2 className="text-2xl md:text-3xl font-bold text-[var(--header-primary)] mb-1 md:mb-2">System Overview</h2>
-        <p className="text-xs md:text-sm text-[var(--text-muted)]">Track your application's growth and user engagement.</p>
+        <div className="flex items-center gap-3 flex-wrap">
+          <h2 className="text-2xl md:text-3xl font-bold text-[var(--header-primary)] tracking-tight">System Overview</h2>
+          <span className="px-2.5 py-1 bg-[#5865F2]/10 text-[#5865F2] font-mono text-xs font-black rounded-lg uppercase tracking-wide border border-[#5865F2]/20">
+            Room: {roomId || 'N/A'}
+          </span>
+        </div>
+        <p className="text-xs md:text-sm text-[var(--text-muted)] mt-1.5">Track your room's growth, study stats, and active participants.</p>
       </header>
 
       {/* Stats Grid */}
@@ -198,13 +216,24 @@ export default function AdminDashboard() {
 }
 
 function StatCard({ icon, label, value, trend }: { icon: React.ReactNode, label: string, value: string, trend: string }) {
+  const isPositive = trend.startsWith('+') || (trend.endsWith('%') && trend !== '0%');
+  const isLive = trend === 'Live';
+  const isTotal = trend === 'Total';
+
+  let badgeColor = 'bg-[var(--bg-modifier-hover)] text-[var(--text-muted)]';
+  if (isPositive || isLive) {
+    badgeColor = 'bg-[#23A559]/20 text-[#23A559]';
+  } else if (isTotal) {
+    badgeColor = 'bg-[#5865F2]/20 text-[#5865F2]';
+  }
+
   return (
     <div className="bg-[var(--bg-secondary)] p-4 md:p-6 rounded-2xl border border-[var(--border-subtle)] shadow-xl lg:hover:translate-y-[-4px] transition-all group">
       <div className="flex items-center justify-between mb-3 md:mb-4">
         <div className="p-2 md:p-3 bg-[var(--bg-modifier-hover)] rounded-xl lg:group-hover:bg-[var(--bg-modifier-selected)] transition-colors">
           {icon}
         </div>
-        <span className={`text-[8px] md:text-[10px] font-bold px-1.5 md:px-2 py-0.5 md:py-1 rounded-full ${trend.startsWith('+') ? 'bg-[#23A559]/20 text-[#23A559]' : 'bg-[#ED4245]/20 text-[#ED4245]'}`}>
+        <span className={`text-[8px] md:text-[10px] font-bold px-1.5 md:px-2 py-0.5 md:py-1 rounded-full ${badgeColor}`}>
           {trend}
         </span>
       </div>

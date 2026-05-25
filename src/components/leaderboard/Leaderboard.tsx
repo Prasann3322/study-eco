@@ -43,12 +43,14 @@ interface StatDoc {
   userDisplayName: string;
   userPhotoURL: string | null;
   dailyPointScore: number;
+  flashcardsRevision?: number;
   ankiRevision?: number;
   practiceQuestions?: number;
   studyHours?: number;
   scoreBreakdown: {
     tasks: number;
-    anki: number;
+    flashcards?: number;
+    anki?: number;
     questions: number;
     hours: number;
   };
@@ -57,7 +59,7 @@ interface StatDoc {
 }
 
 export default function Leaderboard({ onClose }: { onClose?: () => void }) {
-  const { user: authUser, impersonatedUser } = useAuth();
+  const { user: authUser, impersonatedUser, roomId } = useAuth();
   const user = impersonatedUser || authUser;
   
   const [allStats, setAllStats] = useState<StatDoc[]>([]);
@@ -82,8 +84,14 @@ export default function Leaderboard({ onClose }: { onClose?: () => void }) {
   }, [currentDate]);
 
   useEffect(() => {
-    // Sync Users
-    const usersQ = query(collection(db, 'users'), limit(500));
+    if (!roomId) return;
+
+    // Sync Users belonging to the current room
+    const usersQ = query(
+      collection(db, 'users'),
+      where('roomId', '==', roomId),
+      limit(500)
+    );
     const unsubscribeUsers = onSnapshot(usersQ, (snapshot) => {
       const users = snapshot.docs
         .map(doc => ({
@@ -95,7 +103,7 @@ export default function Leaderboard({ onClose }: { onClose?: () => void }) {
     });
 
     const q = query(
-      collection(db, 'globalDailyStats'),
+      collection(db, 'rooms', roomId, 'globalDailyStats'),
       orderBy('date', 'desc'),
       limit(1000)
     );
@@ -116,7 +124,7 @@ export default function Leaderboard({ onClose }: { onClose?: () => void }) {
       unsubscribeUsers();
       unsubscribeStats();
     };
-  }, []);
+  }, [roomId]);
 
   const aggregatedRanks = useMemo(() => {
     const dailyMap = new Map<string, any>();
@@ -143,10 +151,10 @@ export default function Leaderboard({ onClose }: { onClose?: () => void }) {
         total: 0,
         entries: 0,
         wins: 0,
-        breakdown: { tasks: 0, anki: 0, questions: 0, hours: 0 }
+        breakdown: { tasks: 0, flashcards: 0, questions: 0, hours: 0 }
       };
 
-      const baseBreakdown = { hours: 0, anki: 0, questions: 0 };
+      const baseBreakdown = { hours: 0, flashcards: 0, questions: 0 };
 
       dailyMap.set(user.uid, { ...baseObj });
       weeklyMap.set(user.uid, { ...baseObj });
@@ -185,10 +193,16 @@ export default function Leaderboard({ onClose }: { onClose?: () => void }) {
       const statDate = parse(stat.date, 'yyyy-MM-dd', new Date());
       const statTime = statDate.getTime();
       
-      // Track potential winner for this specific day
-      const currentDayWinner = dayWinners.get(stat.date);
-      if (!currentDayWinner || stat.dailyPointScore > currentDayWinner.score) {
-        dayWinners.set(stat.date, { userId: stat.userId, score: stat.dailyPointScore });
+      const statScore = Number(stat.dailyPointScore) || 0;
+      
+      // Ensure the statistic belongs to a valid non-admin user (in allUsers)
+      const isRegisteredUser = allUsers.some(u => u.uid === stat.userId);
+      if (isRegisteredUser) {
+        // Track potential winner for this specific day
+        const currentDayWinner = dayWinners.get(stat.date);
+        if (!currentDayWinner || statScore > currentDayWinner.score) {
+          dayWinners.set(stat.date, { userId: stat.userId, score: statScore });
+        }
       }
 
       const updateData = (map: Map<string, any>, breakdownMap: Map<string, any>, isPeriodMatch: boolean, isExactDay: boolean) => {
@@ -196,12 +210,12 @@ export default function Leaderboard({ onClose }: { onClose?: () => void }) {
         const bStats = breakdownMap.get(stat.userId);
         
         if (userStats && bStats && (isPeriodMatch || isExactDay)) {
-          userStats.total += stat.dailyPointScore;
+          userStats.total += statScore;
           userStats.entries += 1;
           
-          bStats.hours += stat.studyHours || 0;
-          bStats.anki += stat.ankiRevision || 0;
-          bStats.questions += stat.practiceQuestions || 0;
+          bStats.hours += Number(stat.studyHours) || 0;
+          bStats.flashcards += Number(stat.flashcardsRevision || stat.ankiRevision) || 0;
+          bStats.questions += Number(stat.practiceQuestions) || 0;
         }
       };
 
@@ -273,7 +287,7 @@ export default function Leaderboard({ onClose }: { onClose?: () => void }) {
     if (activeTab === 'monthly') avg = score / 30;
     if (activeTab === 'all-time') avg = score / 100;
 
-    if (avg < 40) return { label: 'Rookie', color: 'var(--text-muted)', class: 'bg-white/5 text-[var(--text-muted)]' };
+    if (avg < 40) return { label: 'Rookie', color: 'var(--text-muted)', class: 'bg-[var(--bg-modifier-hover)] text-[var(--text-muted)]' };
     if (avg < 70) return { label: 'Disciplined', color: 'var(--color-discord-blurple)', class: 'bg-[#5865F2]/10 text-[#5865F2]' };
     if (avg < 85) return { label: 'Elite', color: '#23A559', class: 'bg-[#23A559]/10 text-[#23A559]' };
     if (avg < 95) return { label: 'Master', color: '#D97706', class: 'bg-[#D97706]/10 text-[#D97706]' };
@@ -586,7 +600,7 @@ export default function Leaderboard({ onClose }: { onClose?: () => void }) {
                 const rank = index + 1;
                 const perf = getPerfLevel(userStats.total);
                 const isCurrentUser = user?.uid === userStats.userId;
-                const periodBreakdown = currentBreakdowns?.get(userStats.userId) || { hours: 0, anki: 0, questions: 0 };
+                const periodBreakdown = currentBreakdowns?.get(userStats.userId) || { hours: 0, flashcards: 0, questions: 0 };
                 
                 // Find full user object to get real-time status
                 const fullUser = allUsers.find(u => u.uid === userStats.userId);
@@ -601,7 +615,7 @@ export default function Leaderboard({ onClose }: { onClose?: () => void }) {
                     className={`group grid grid-cols-[35px_1fr_60px] xs:grid-cols-[40px_1fr_60px_70px] md:grid-cols-[50px_1fr_100px_180px_80px] items-center gap-2 md:gap-4 px-2.5 md:px-4 py-2.5 rounded-xl transition-all duration-200 relative overflow-hidden ${
                       isCurrentUser 
                         ? 'bg-[#5865F2]/15 border border-[#5865F2]/40 shadow-sm' 
-                        : 'hover:bg-white/[0.04] border border-transparent hover:border-white/5'
+                        : 'hover:bg-[var(--bg-modifier-hover)] border border-transparent hover:border-[var(--border-subtle)]'
                     } ${effectiveStatus === 'offline' ? 'opacity-60' : ''}`}
                   >
                     {/* Hover Glow Effect */}
@@ -653,7 +667,7 @@ export default function Leaderboard({ onClose }: { onClose?: () => void }) {
                       <div className="w-[1px] h-3 md:h-4 bg-[var(--border-subtle)]" />
                       <div className="flex flex-col items-center min-w-[28px] md:min-w-[36px]">
                         <span className="text-[7px] md:text-[8px] font-black text-red-500 uppercase leading-none mb-1 text-center font-mono">C</span>
-                        <span className="text-[9px] md:text-[10px] font-bold text-[var(--text-normal)] leading-none">{periodBreakdown.anki}</span>
+                        <span className="text-[9px] md:text-[10px] font-bold text-[var(--text-normal)] leading-none">{periodBreakdown.flashcards}</span>
                       </div>
                       <div className="hidden xs:flex w-[1px] h-3 md:h-4 bg-[var(--border-subtle)]" />
                       <div className="hidden xs:flex flex-col items-center min-w-[28px] md:min-w-[36px]">

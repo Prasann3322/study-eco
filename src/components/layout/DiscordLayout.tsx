@@ -51,8 +51,20 @@ function handleFirestoreError(error: unknown, operationType: OperationType, path
 export default function DiscordLayout() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { hasNewAnnouncement, markAnnouncementsAsRead } = useNotificationContext();
-  const { user: authUser, impersonatedUser, impersonate } = useAuth();
+  
+  // Mobile specific state
+  const [activeTab, setActiveTab] = useState<MobileTab>(MobileTab.HOME);
+  const [isChatSelectorOpen, setIsChatSelectorOpen] = useState(true);
+
+  const { 
+    hasNewAnnouncement, 
+    markAnnouncementsAsRead, 
+    setActiveChannelId, 
+    requestPermission, 
+    registerNavigate,
+    unreadCounts
+  } = useNotificationContext();
+  const { user: authUser, impersonatedUser, impersonate, roomId } = useAuth();
   
   // Effective User: If admin is impersonating, use the impersonated user's ID for data fetching
   const user = impersonatedUser || authUser;
@@ -68,10 +80,14 @@ export default function DiscordLayout() {
   const [isAnnouncementsOpen, setIsAnnouncementsOpen] = useState(false);
   const [isLeaderboardOpen, setIsLeaderboardOpen] = useState(false);
   const [isTodayTargetOpen, setIsTodayTargetOpen] = useState(false);
-  
-  // Mobile specific state
-  const [activeTab, setActiveTab] = useState<MobileTab>(MobileTab.HOME);
-  const [isChatSelectorOpen, setIsChatSelectorOpen] = useState(true);
+
+  // Compute total unread messages across all channels, ignoring the current one if active
+  const totalUnreadMessages = Object.entries(unreadCounts).reduce((total, [cid, count]) => {
+    if (activeTab === MobileTab.CHAT && activeChannel?.id === cid) {
+      return total;
+    }
+    return total + count;
+  }, 0);
 
   // Stats for MobileHomeView
   const [todayTodos, setTodayTodos] = useState<any[]>([]);
@@ -79,30 +95,30 @@ export default function DiscordLayout() {
   const [rankInfo, setRankInfo] = useState({ rank: 0, percentile: 100 });
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || !roomId) return;
     const unsub = onSnapshot(doc(db, 'users', user.uid), (snap) => {
       if (snap.exists()) {
         setProfile(snap.data());
       }
     });
 
-    // Listen to todos
-    const todosQ = query(collection(db, 'users', user.uid, 'todos'));
+    // Listen to todos under room structure
+    const todosQ = query(collection(db, 'rooms', roomId, 'users', user.uid, 'todos'));
     const unsubTodos = onSnapshot(todosQ, (snap) => {
       const data = snap.docs.map(d => ({ id: d.id, ...d.data() }));
       setTodayTodos(data);
     });
 
-    // Listen to today's stats
+    // Listen to today's stats inside room sandbox
     const todayStr = format(new Date(), 'yyyy-MM-dd');
-    const statsDocRef = doc(db, 'users', user.uid, 'dailyStats', todayStr);
+    const statsDocRef = doc(db, 'rooms', roomId, 'users', user.uid, 'dailyStats', todayStr);
     const unsubStats = onSnapshot(statsDocRef, (snap) => {
       if (snap.exists()) setTodayStats(snap.data());
       else setTodayStats(null);
     });
 
-    // Rank calculation (simple version for home screen)
-    const globalQ = query(collection(db, 'globalDailyStats'), where('date', '==', todayStr));
+    // Rank calculation inside the room leaderboard
+    const globalQ = query(collection(db, 'rooms', roomId, 'globalDailyStats'), where('date', '==', todayStr));
     const unsubGlobal = onSnapshot(globalQ, (snap) => {
       const allDailyStats = snap.docs.map(d => d.data());
       const sorted = allDailyStats.sort((a, b) => (b.dailyPointScore || 0) - (a.dailyPointScore || 0));
@@ -124,11 +140,12 @@ export default function DiscordLayout() {
       unsubStats();
       unsubGlobal();
     };
-  }, [user?.uid]);
+  }, [user?.uid, roomId]);
 
   useEffect(() => {
-    // Bootstrap some channels if none exist
-    const q = query(collection(db, 'channels'), orderBy('name', 'asc'));
+    if (!roomId) return;
+    // Bootstrap some channels if none exist inside room
+    const q = query(collection(db, 'rooms', roomId, 'channels'), orderBy('name', 'asc'));
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const channelData = snapshot.docs.map(doc => ({
         id: doc.id,
@@ -138,8 +155,8 @@ export default function DiscordLayout() {
       setChannels(channelData);
 
       if (channelData.length === 0) {
-        // Create a default channel
-        addDoc(collection(db, 'channels'), {
+        // Create a default channel nested under the room document
+        addDoc(collection(db, 'rooms', roomId, 'channels'), {
           name: 'general',
           description: 'The general channel for everyone',
           createdAt: serverTimestamp()
@@ -155,16 +172,16 @@ export default function DiscordLayout() {
       } else if (channelData.length > 0) {
         setActiveChannel(channelData[0]);
       }
-    }, (error) => handleFirestoreError(error, OperationType.LIST, 'channels'));
+    }, (error) => handleFirestoreError(error, OperationType.LIST, `rooms/${roomId}/channels`));
 
     return () => unsubscribe();
-  }, [channelId]);
+  }, [channelId, roomId]);
 
   useEffect(() => {
-    if (!activeChannel) return;
+    if (!activeChannel || !roomId) return;
 
     const q = query(
-      collection(db, 'channels', activeChannel.id, 'messages'),
+      collection(db, 'rooms', roomId, 'channels', activeChannel.id, 'messages'),
       orderBy('createdAt', 'asc')
     );
 
@@ -174,16 +191,42 @@ export default function DiscordLayout() {
         ...doc.data()
       })) as Message[];
       setMessages(msgs);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, `channels/${activeChannel.id}/messages`));
+    }, (error) => handleFirestoreError(error, OperationType.LIST, `rooms/${roomId}/channels/${activeChannel.id}/messages`));
 
     return () => unsubscribe();
-  }, [activeChannel]);
+  }, [activeChannel, roomId]);
 
   // Handle cross-tab navigation
   useEffect(() => {
     if (isTodayTargetOpen) setActiveTab(MobileTab.TASKS);
     if (isLeaderboardOpen) setActiveTab(MobileTab.RANKS);
   }, [isTodayTargetOpen, isLeaderboardOpen]);
+
+  // Synchronize active channel and register navigation callback for background notifications
+  useEffect(() => {
+    registerNavigate((path) => navigate(path));
+  }, [navigate, registerNavigate]);
+
+  useEffect(() => {
+    if (activeChannel) {
+      setActiveChannelId(activeChannel.id);
+    } else {
+      setActiveChannelId(null);
+    }
+    return () => {
+      setActiveChannelId(null);
+    };
+  }, [activeChannel?.id, setActiveChannelId]);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      if (Notification.permission === 'default') {
+        requestPermission().catch(err => {
+          console.error('[BROWSER_NOTIF] Permission request failed:', err);
+        });
+      }
+    }
+  }, [requestPermission]);
 
   const MobileHomeView = () => {
     const activeTodos = todayTodos.filter(t => {
@@ -218,8 +261,11 @@ export default function DiscordLayout() {
           {/* Hero Welcome */}
           <div className="space-y-1">
             <h1 className="text-xl font-bold text-[var(--header-primary)] tracking-tight">
-              {profile?.displayName || 'Commander'}
+              {profile?.displayName || roomId || 'global'}
             </h1>
+            <div className="text-[10px] text-[var(--text-muted)] mt-1 font-mono uppercase bg-[var(--bg-secondary)] px-2 py-0.5 rounded border border-[var(--border-subtle)] inline-block">
+              Room ID: <span className="text-[var(--header-primary)] font-bold">{roomId || 'global'}</span>
+            </div>
             <p className="text-[9px] font-bold text-[var(--text-muted)] uppercase tracking-widest mt-2 flex items-center gap-2">
               <Clock className="w-2.5 h-2.5" />
               System Online • {new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric' })}
@@ -457,7 +503,7 @@ export default function DiscordLayout() {
             </div>
             <div className="flex flex-col">
               <span className="text-[var(--header-primary)] font-black text-sm tracking-tight uppercase">
-                {activeTab === MobileTab.HOME && 'Commander'}
+                {activeTab === MobileTab.HOME && (roomId || 'global')}
                 {activeTab === MobileTab.PROFILE && 'Identity'}
               </span>
               <span className="text-[8px] text-[var(--text-muted)] font-black uppercase tracking-[0.2em] leading-none">Study Eco</span>
@@ -534,7 +580,7 @@ export default function DiscordLayout() {
 
             {/* Mobile Chat Flow */}
             {activeTab === MobileTab.CHAT && (
-              <motion.div key="chat" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} className="md:hidden flex-1 flex flex-col pb-20 overflow-hidden">
+              <motion.div key="chat" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} className="md:hidden flex-1 flex flex-col pb-14 overflow-hidden">
                 {isChatSelectorOpen ? (
                   <div className="flex-1 overflow-y-auto min-h-0">
                     <Sidebar 
@@ -572,14 +618,14 @@ export default function DiscordLayout() {
 
             {/* Mobile Tasks View */}
             {activeTab === MobileTab.TASKS && (
-              <motion.div key="tasks" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} className="md:hidden flex-1 flex flex-col pb-20">
+              <motion.div key="tasks" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} className="md:hidden flex-1 flex flex-col pb-14">
                 <TodayTargetView onClose={() => setActiveTab(MobileTab.HOME)} />
               </motion.div>
             )}
 
             {/* Mobile Ranks View */}
             {activeTab === MobileTab.RANKS && (
-              <motion.div key="ranks" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} className="md:hidden flex-1 flex flex-col pb-20">
+              <motion.div key="ranks" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} className="md:hidden flex-1 flex flex-col pb-14">
                 <Leaderboard onClose={() => setActiveTab(MobileTab.HOME)} />
               </motion.div>
             )}
@@ -616,7 +662,7 @@ export default function DiscordLayout() {
 
         {/* Mobile Bottom Navigation - Structural & Clear */}
         <div 
-          className="md:hidden fixed bottom-0 left-0 right-0 h-20 bg-[#111214] flex items-center justify-around px-2 z-[60] pb-safe"
+          className="md:hidden fixed bottom-0 left-0 right-0 h-14 bg-[var(--bg-tertiary)] border-t border-[var(--border-subtle)] flex items-center justify-around px-1 z-[60] pb-safe"
           style={{ borderStyle: 'ridge', borderWidth: '0px' }}
         >
           <button 
@@ -626,10 +672,10 @@ export default function DiscordLayout() {
               setIsTodayTargetOpen(false);
               setIsLeaderboardOpen(false);
             }}
-            className={`w-16 h-14 flex flex-col items-center justify-center gap-1 transition-all mx-[3px] ${activeTab === MobileTab.HOME ? 'text-[#5865F2]' : 'text-[var(--text-muted)]'}`}
+            className={`w-14 h-12 flex flex-col items-center justify-center gap-0.5 transition-all mx-[2px] ${activeTab === MobileTab.HOME ? 'text-[#5865F2]' : 'text-[var(--text-muted)]'}`}
           >
-            <LayoutDashboard className={`w-6 h-6 ${activeTab === MobileTab.HOME ? 'fill-current opacity-20' : ''}`} />
-            <span className="text-[9px] font-black uppercase tracking-widest">Home</span>
+            <LayoutDashboard className={`w-5 h-5 ${activeTab === MobileTab.HOME ? 'fill-current opacity-20' : ''}`} />
+            <span className="text-[9px] font-black uppercase tracking-widest leading-none">Home</span>
           </button>
 
           <button 
@@ -639,10 +685,15 @@ export default function DiscordLayout() {
               setIsTodayTargetOpen(false);
               setIsLeaderboardOpen(false);
             }}
-            className={`w-16 h-14 flex flex-col items-center justify-center gap-1 transition-all mx-[3px] ${activeTab === MobileTab.CHAT ? 'text-[#5865F2]' : 'text-[var(--text-muted)]'}`}
+            className={`w-14 h-12 flex flex-col items-center justify-center gap-0.5 transition-all mx-[2px] ${activeTab === MobileTab.CHAT ? 'text-[#5865F2]' : 'text-[var(--text-muted)]'}`}
           >
-            <MessageSquare className={`w-6 h-6 ${activeTab === MobileTab.CHAT ? 'fill-current opacity-20' : ''}`} />
-            <span className="text-[9px] font-black uppercase tracking-widest">Chat</span>
+            <div className="relative">
+              <MessageSquare className={`w-5 h-5 ${activeTab === MobileTab.CHAT ? 'fill-current opacity-20' : ''}`} />
+              {totalUnreadMessages > 0 && (
+                <span className="absolute -top-[1px] -right-[1px] w-2 h-2 bg-[#F23F43] rounded-full border-2 border-[var(--bg-tertiary)] animate-pulse" />
+              )}
+            </div>
+            <span className="text-[9px] font-black uppercase tracking-widest leading-none">Chat</span>
           </button>
 
           <button 
@@ -652,10 +703,10 @@ export default function DiscordLayout() {
               setIsTodayTargetOpen(true);
               setIsLeaderboardOpen(false);
             }}
-            className={`w-16 h-14 flex flex-col items-center justify-center gap-1 transition-all mx-[3px] ${activeTab === MobileTab.TASKS ? 'text-[#5865F2]' : 'text-[var(--text-muted)]'}`}
+            className={`w-14 h-12 flex flex-col items-center justify-center gap-0.5 transition-all mx-[2px] ${activeTab === MobileTab.TASKS ? 'text-[#5865F2]' : 'text-[var(--text-muted)]'}`}
           >
-            <Target className={`w-6 h-6 ${activeTab === MobileTab.TASKS ? 'fill-current opacity-20' : ''}`} />
-            <span className="text-[9px] font-black uppercase tracking-widest">Ops</span>
+            <Target className={`w-5 h-5 ${activeTab === MobileTab.TASKS ? 'fill-current opacity-20' : ''}`} />
+            <span className="text-[9px] font-black uppercase tracking-widest leading-none">Ops</span>
           </button>
 
           <button 
@@ -665,10 +716,10 @@ export default function DiscordLayout() {
               setIsLeaderboardOpen(true);
               setIsTodayTargetOpen(false);
             }}
-            className={`w-16 h-14 flex flex-col items-center justify-center gap-1 transition-all mx-[3px] ${activeTab === MobileTab.RANKS ? 'text-[#D97706]' : 'text-[var(--text-muted)]'}`}
+            className={`w-14 h-12 flex flex-col items-center justify-center gap-0.5 transition-all mx-[2px] ${activeTab === MobileTab.RANKS ? 'text-[#D97706]' : 'text-[var(--text-muted)]'}`}
           >
-            <Trophy className={`w-6 h-6 ${activeTab === MobileTab.RANKS ? 'fill-current opacity-20' : ''}`} />
-            <span className="text-[9px] font-black uppercase tracking-widest">Rank</span>
+            <Trophy className={`w-5 h-5 ${activeTab === MobileTab.RANKS ? 'fill-current opacity-20' : ''}`} />
+            <span className="text-[9px] font-black uppercase tracking-widest leading-none">Rank</span>
           </button>
 
           <button 
@@ -676,13 +727,13 @@ export default function DiscordLayout() {
               soundService.play(SOUNDS.CLICK);
               navigate('/profile');
             }}
-            className={`w-16 h-14 flex flex-col items-center justify-center gap-1 transition-all mx-[3px] text-[var(--text-muted)]`}
+            className={`w-14 h-12 flex flex-col items-center justify-center gap-0.5 transition-all mx-[2px] text-[var(--text-muted)]`}
           >
             <div className="relative">
-              <UserCircle className="w-6 h-6" />
-              <div className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full border-2 border-[#111214] ${profile?.status === 'offline' ? 'bg-[#80848E]' : 'bg-[#23A559]'}`} />
+              <UserCircle className="w-5 h-5" />
+              <div className={`absolute -bottom-0.5 -right-0.5 w-1.5 h-1.5 rounded-full border-2 border-[var(--bg-tertiary)] ${profile?.status === 'offline' ? 'bg-[#80848E]' : 'bg-[#23A559]'}`} />
             </div>
-            <span className="text-[9px] font-black uppercase tracking-widest">Self</span>
+            <span className="text-[9px] font-black uppercase tracking-widest leading-none">Self</span>
           </button>
         </div>
       </main>

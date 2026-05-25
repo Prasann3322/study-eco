@@ -83,7 +83,7 @@ const CircularProgress = ({ percentage, sizePoint = 44, strokeWidth = 3 }: { per
 };
 
 export default function ProfilePage() {
-  const { user: authUser, impersonatedUser } = useAuth();
+  const { user: authUser, impersonatedUser, roomId } = useAuth();
   const user = impersonatedUser || authUser;
   const isImpersonating = !!impersonatedUser;
 
@@ -109,15 +109,18 @@ export default function ProfilePage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Daily Stats Tracker State
-  const [ankiRevision, setAnkiRevision] = useState<number | string>(0);
+  const [flashcardsRevision, setFlashcardsRevision] = useState<number | string>(0);
   const [practiceQuestions, setPracticeQuestions] = useState<number | string>(0);
   const [studyHours, setStudyHours] = useState<number | string>(0);
+  const [testMaxMarks, setTestMaxMarks] = useState<number | string>('');
+  const [testObtainedMarks, setTestObtainedMarks] = useState<number | string>('');
   const [allDailyStats, setAllDailyStats] = useState<any[]>([]);
   const [isSavingStats, setIsSavingStats] = useState(false);
   const [currentDayStr, setCurrentDayStr] = useState(format(new Date(), 'yyyy-MM-dd'));
   const [currentDate, setCurrentDate] = useState(new Date());
-  const [ankiStreaks, setAnkiStreaks] = useState({ current: 0, highest: 0 });
+  const [flashcardsStreaks, setFlashcardsStreaks] = useState({ current: 0, highest: 0 });
   const [practiceStreaks, setPracticeStreaks] = useState({ current: 0, highest: 0 });
+  const [selectedBarDate, setSelectedBarDate] = useState<string | null>(null);
 
   // Helper for Streak Logic
   const calculateStreak = (activeDates: string[]) => {
@@ -157,9 +160,9 @@ export default function ProfilePage() {
   };
 
   useEffect(() => {
-    const ankiDates = allDailyStats.filter(s => s.ankiRevision > 0).map(s => s.date);
+    const flashcardsDates = allDailyStats.filter(s => s.flashcardsRevision > 0).map(s => s.date);
     const practiceDates = allDailyStats.filter(s => s.practiceQuestions > 0).map(s => s.date);
-    setAnkiStreaks(calculateStreak(ankiDates));
+    setFlashcardsStreaks(calculateStreak(flashcardsDates));
     setPracticeStreaks(calculateStreak(practiceDates));
   }, [allDailyStats]);
 
@@ -242,7 +245,11 @@ export default function ProfilePage() {
     if (oldCompleted.length > 0) {
       oldCompleted.forEach(async (todo) => {
         try {
-          await deleteDoc(doc(db, `users/${user.uid}/todos/${todo.id}`));
+          if (roomId) {
+            await deleteDoc(doc(db, `rooms/${roomId}/users/${user.uid}/todos/${todo.id}`));
+          } else {
+            await deleteDoc(doc(db, `users/${user.uid}/todos/${todo.id}`));
+          }
         } catch (error) {
           console.error("Auto-delete failed for todo:", todo.id, error);
         }
@@ -253,17 +260,21 @@ export default function ProfilePage() {
   const strictlyTodayTotal = strictlyTodayTodos.filter(t => t.completed || !t.completed).length; // Same as length
   
   const calculatePoints = (
-    anki: number | string = ankiRevision, 
+    flashcards: number | string = flashcardsRevision, 
     qs: number | string = practiceQuestions, 
     hrs: number | string = studyHours,
     tCompleted: number = strictlyTodayCompleted,
-    tTotal: number = strictlyTodayTotal
+    tTotal: number = strictlyTodayTotal,
+    tMaxMarks: number | string = testMaxMarks,
+    tObtainedMarks: number | string = testObtainedMarks
   ) => {
-    const ankiCards = parseInt(anki.toString()) || 0;
+    const isSundayDate = currentDate.getDay() === 0;
+
+    const flashcardsCards = parseInt(flashcards.toString()) || 0;
     const practiceQs = parseInt(qs.toString()) || 0;
     const studyHrs = parseFloat(hrs.toString()) || 0;
-    
-    const taskScore = tTotal > 0 ? (tCompleted / tTotal) * 40 : 0;
+    const maxM = parseFloat(tMaxMarks.toString()) || 0;
+    const obtM = parseFloat(tObtainedMarks.toString()) || 0;
     
     // Diminishing Returns Helper
     const getDiminishedPoints = (val: number, standard: number, elite: number, baseWeight: number, maxWeight: number) => {
@@ -281,26 +292,59 @@ export default function ProfilePage() {
       return baseWeight + bonus + postEliteBonus;
     };
 
-    const s_anki = getDiminishedPoints(ankiCards, 70, 150, 15, 30);
-    const s_qs = getDiminishedPoints(practiceQs, 50, 150, 7.5, 15);
-    const s_hrs = getDiminishedPoints(studyHrs, 7, 13, 7.5, 15);
-    
-    const total = Math.round(taskScore + s_anki + s_qs + s_hrs);
-    return {
-      total,
-      breakdown: {
-        tasks: Math.round(taskScore),
-        anki: Math.round(s_anki),
-        questions: Math.round(s_qs),
-        hours: Math.round(s_hrs)
-      }
-    };
+    if (isSundayDate) {
+      // Sunday-only priority system logic:
+      // 1. Test Marks percentage: Max 40 points
+      // 2. Todos: Max 30 points
+      // 3. Flashcards: Max 15 points (base 7.5, max 15)
+      // 4. Practice Qs: Max 7.5 points (base 3.75, max 7.5)
+      // 5. Study Hours: Max 7.5 points (base 3.75, max 7.5)
+      const testPercent = maxM > 0 ? (Math.min(obtM, maxM) / maxM) * 100 : 0;
+      const testScore = (testPercent / 100) * 40;
+
+      const taskScore = tTotal > 0 ? (tCompleted / tTotal) * 30 : 0;
+
+      const s_flashcards = getDiminishedPoints(flashcardsCards, 70, 150, 7.5, 15);
+      const s_qs = getDiminishedPoints(practiceQs, 50, 150, 3.75, 7.5);
+      const s_hrs = getDiminishedPoints(studyHrs, 7, 13, 3.75, 7.5);
+
+      const total = Math.round(testScore + taskScore + s_flashcards + s_qs + s_hrs);
+      return {
+        total,
+        breakdown: {
+          test: Math.round(testScore),
+          tasks: Math.round(taskScore),
+          flashcards: Math.round(s_flashcards),
+          questions: Math.round(s_qs),
+          hours: Math.round(s_hrs)
+        }
+      };
+    } else {
+      // Rest of the days basic logic kept exactly as it is right now
+      const taskScore = tTotal > 0 ? (tCompleted / tTotal) * 40 : 0;
+
+      const s_flashcards = getDiminishedPoints(flashcardsCards, 70, 150, 15, 30);
+      const s_qs = getDiminishedPoints(practiceQs, 50, 150, 7.5, 15);
+      const s_hrs = getDiminishedPoints(studyHrs, 7, 13, 7.5, 15);
+      
+      const total = Math.round(taskScore + s_flashcards + s_qs + s_hrs);
+      return {
+        total,
+        breakdown: {
+          test: 0,
+          tasks: Math.round(taskScore),
+          flashcards: Math.round(s_flashcards),
+          questions: Math.round(s_qs),
+          hours: Math.round(s_hrs)
+        }
+      };
+    }
   };
 
   const currentScore = calculatePoints();
 
   // Auto-sync TODO progress to DB
-  // This satisfies: "fetch the points from todo automatically... save button only for anki..."
+  // This satisfies: "fetch the points from todo automatically... save button only for flashcards..."
   useEffect(() => {
     if (!user || isImpersonating) return;
 
@@ -310,14 +354,18 @@ export default function ProfilePage() {
       
       // We auto-sync using DB's current manual values + current task completion counts
       // This ensures we update points for tasks without saving unconfirmed manual text inputs
-      const dbAnki = todayRecord?.ankiRevision || 0;
+      const dbFlashcards = todayRecord?.flashcardsRevision || 0;
       const dbQs = todayRecord?.practiceQuestions || 0;
       const dbHrs = todayRecord?.studyHours || 0;
+      const dbTestMax = todayRecord?.testMaxMarks !== undefined ? todayRecord?.testMaxMarks : '';
+      const dbTestObtained = todayRecord?.testObtainedMarks !== undefined ? todayRecord?.testObtainedMarks : '';
       
       handleSaveStats(true, {
-        anki: dbAnki,
+        flashcards: dbFlashcards,
         qs: dbQs,
-        hrs: dbHrs
+        hrs: dbHrs,
+        testMax: dbTestMax,
+        testObtained: dbTestObtained
       });
     }, 1000); // 1 second debounce
 
@@ -371,6 +419,29 @@ export default function ProfilePage() {
   const weeklyData = getWeeklyStudyData();
   const maxHours = Math.max(...weeklyData.map(d => d.hours), 9);
 
+  const getHistorical14Days = () => {
+    const days = [];
+    for (let i = 0; i < 14; i++) {
+      const d = subDays(currentDate, i);
+      const dateStr = format(d, 'yyyy-MM-dd');
+      
+      let score = 0;
+      if (isToday(d)) {
+        score = currentScore.total;
+      } else {
+        const stat = allDailyStats.find(s => s.date === dateStr);
+        score = Number(stat?.dailyPointScore) || 0;
+      }
+      
+      days.push({
+        date: dateStr,
+        score,
+        isToday: isToday(d),
+      });
+    }
+    return days.reverse();
+  };
+
   useEffect(() => {
     if (!user) {
       navigate('/login');
@@ -388,8 +459,10 @@ export default function ProfilePage() {
       handleFirebaseError(error, OperationType.GET, `users/${user.uid}`);
     });
 
+    if (!roomId) return;
+
     const todosQuery = query(
-      collection(db, 'users', user.uid, 'todos'),
+      collection(db, 'rooms', roomId, 'users', user.uid, 'todos'),
       orderBy('createdAt', 'desc')
     );
 
@@ -400,26 +473,30 @@ export default function ProfilePage() {
       })) as any[];
       setTodos(todosData);
     }, (error) => {
-      handleFirebaseError(error, OperationType.GET, `users/${user.uid}/todos`);
+      handleFirebaseError(error, OperationType.GET, `rooms/${roomId}/users/${user.uid}/todos`);
     });
 
-    const statsDocRef = doc(db, 'users', user.uid, 'dailyStats', currentDayStr);
+    const statsDocRef = doc(db, 'rooms', roomId, 'users', user.uid, 'dailyStats', currentDayStr);
     getDoc(statsDocRef).then((snap) => {
       if (snap.exists()) {
         const data = snap.data();
-        setAnkiRevision(data.ankiRevision || 0);
+        setFlashcardsRevision(data.flashcardsRevision || 0);
         setPracticeQuestions(data.practiceQuestions || 0);
         setStudyHours(data.studyHours || 0);
+        setTestMaxMarks(data.testMaxMarks !== undefined ? data.testMaxMarks : '');
+        setTestObtainedMarks(data.testObtainedMarks !== undefined ? data.testObtainedMarks : '');
       } else {
         // Reset for new day
-        setAnkiRevision(0);
+        setFlashcardsRevision(0);
         setPracticeQuestions(0);
         setStudyHours(0);
+        setTestMaxMarks('');
+        setTestObtainedMarks('');
       }
     });
 
     // Fetch All Daily Stats for Heatmap
-    const allStatsQuery = collection(db, 'users', user.uid, 'dailyStats');
+    const allStatsQuery = collection(db, 'rooms', roomId, 'users', user.uid, 'dailyStats');
     const unsubscribeAllStats = onSnapshot(allStatsQuery, (snapshot) => {
       const stats = snapshot.docs.map(doc => ({
         date: doc.id,
@@ -427,7 +504,7 @@ export default function ProfilePage() {
       }));
       setAllDailyStats(stats);
     }, (error) => {
-      handleFirebaseError(error, OperationType.GET, `users/${user.uid}/dailyStats_all`);
+      handleFirebaseError(error, OperationType.GET, `rooms/${roomId}/users/${user.uid}/dailyStats_all`);
     });
 
     return () => {
@@ -435,13 +512,13 @@ export default function ProfilePage() {
       unsubscribeTodos();
       unsubscribeAllStats();
     };
-  }, [user, navigate, currentDayStr]);
+  }, [user, navigate, currentDayStr, roomId]);
 
   const handleAddTodo = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || !newTodoText.trim()) return;
+    if (!user || !newTodoText.trim() || !roomId) return;
 
-    const path = `users/${user.uid}/todos`;
+    const path = `rooms/${roomId}/users/${user.uid}/todos`;
     try {
       await addDoc(collection(db, path), {
         text: newTodoText,
@@ -457,8 +534,8 @@ export default function ProfilePage() {
   };
 
   const handleToggleTodo = async (todoId: string, completed: boolean) => {
-    if (!user || isImpersonating) return;
-    const path = `users/${user.uid}/todos/${todoId}`;
+    if (!user || isImpersonating || !roomId) return;
+    const path = `rooms/${roomId}/users/${user.uid}/todos/${todoId}`;
     try {
       await updateDoc(doc(db, path), {
         completed: !completed,
@@ -472,13 +549,13 @@ export default function ProfilePage() {
   };
 
   const handleDeleteTodo = async (todoId: string) => {
-    if (!user || isImpersonating) return;
+    if (!user || isImpersonating || !roomId) return;
     
     // Find the todo before deleting to support undo
     const todoToDelete = todos.find(t => t.id === todoId);
     if (!todoToDelete) return;
 
-    const path = `users/${user.uid}/todos/${todoId}`;
+    const path = `rooms/${roomId}/users/${user.uid}/todos/${todoId}`;
     try {
       await deleteDoc(doc(db, path));
       
@@ -496,9 +573,9 @@ export default function ProfilePage() {
   };
 
   const handleUndoDelete = async () => {
-    if (!user || !lastDeletedTodo) return;
+    if (!user || !lastDeletedTodo || !roomId) return;
 
-    const path = `users/${user.uid}/todos`;
+    const path = `rooms/${roomId}/users/${user.uid}/todos`;
     try {
       const { id, ...todoData } = lastDeletedTodo;
       await addDoc(collection(db, path), todoData);
@@ -655,20 +732,37 @@ export default function ProfilePage() {
     }
   };
 
-  const handleSaveStats = async (silent = false, customValues?: { anki: number | string, qs: number | string, hrs: number | string }) => {
+  const handleSaveStats = async (
+    silent = false, 
+    customValues?: { 
+      flashcards: number | string, 
+      qs: number | string, 
+      hrs: number | string,
+      testMax?: number | string,
+      testObtained?: number | string
+    }
+  ) => {
     if (!user || isImpersonating) return;
     if (!silent) setIsSavingStats(true);
     setError(null);
 
-    const anki = customValues ? customValues.anki : ankiRevision;
+    const flashcards = customValues ? customValues.flashcards : flashcardsRevision;
     const qs = customValues ? customValues.qs : practiceQuestions;
     const hrs = customValues ? customValues.hrs : studyHours;
+    const tMax = customValues ? (customValues.testMax !== undefined ? customValues.testMax : testMaxMarks) : testMaxMarks;
+    const tObt = customValues ? (customValues.testObtained !== undefined ? customValues.testObtained : testObtainedMarks) : testObtainedMarks;
 
-    const scoreData = calculatePoints(anki, qs, hrs);
+    const scoreData = calculatePoints(flashcards, qs, hrs, strictlyTodayCompleted, strictlyTodayTotal, tMax, tObt);
+    const isSundayDate = currentDate.getDay() === 0;
+
     const statsData = {
-      ankiRevision: Math.max(0, parseInt(anki.toString()) || 0),
+      flashcardsRevision: Math.max(0, parseInt(flashcards.toString()) || 0),
       practiceQuestions: Math.max(0, parseInt(qs.toString()) || 0),
       studyHours: Math.max(0, parseFloat(hrs.toString()) || 0),
+      ...(isSundayDate && {
+        testMaxMarks: Math.max(0, parseFloat(tMax.toString()) || 0),
+        testObtainedMarks: Math.max(0, parseFloat(tObt.toString()) || 0),
+      }),
       dailyPointScore: scoreData.total,
       scoreBreakdown: scoreData.breakdown,
       updatedAt: serverTimestamp(),
@@ -678,8 +772,12 @@ export default function ProfilePage() {
       userId: user.uid
     };
 
-    const path = `users/${user.uid}/dailyStats/${currentDayStr}`;
-    const globalPath = `globalDailyStats/${user.uid}_${currentDayStr}`;
+    const path = roomId 
+      ? `rooms/${roomId}/users/${user.uid}/dailyStats/${currentDayStr}`
+      : `users/${user.uid}/dailyStats/${currentDayStr}`;
+    const globalPath = roomId
+      ? `rooms/${roomId}/globalDailyStats/${user.uid}_${currentDayStr}`
+      : `globalDailyStats/${user.uid}_${currentDayStr}`;
     
     try {
       // Execute writes sequentially to isolate errors if one fails
@@ -791,7 +889,6 @@ export default function ProfilePage() {
             <SidebarItem id="account" icon={UserIcon} label="My Account" />
             <SidebarItem id="todos" icon={ListTodo} label="Today's Target" />
             <SidebarItem id="notifications" icon={Activity} label="Notifications" />
-            <SidebarItem id="profile" icon={Edit2} label="User Profile" />
             <SidebarItem id="safety" icon={Shield} label="Privacy & Safety" />
           </nav>
         </div>
@@ -971,6 +1068,67 @@ export default function ProfilePage() {
                   </div>
                 </div>
 
+                {/* My Profile Sub-Layout */}
+                <div className="space-y-4 pt-4 border-t border-[var(--border-subtle)]">
+                  <h2 className="text-[var(--header-primary)] font-bold text-lg">My Profile</h2>
+                  <div className="bg-[var(--bg-secondary)] p-4 md:p-6 rounded-lg space-y-6">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6 md:gap-8">
+                      {/* About Me Section */}
+                      <div className="space-y-4">
+                        <div>
+                          <p className="text-[var(--text-muted)] text-[12px] font-bold uppercase tracking-wider mb-2">About Me</p>
+                          <textarea 
+                            value={bioText}
+                            onChange={(e) => setBioText(e.target.value)}
+                            className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] p-3 rounded outline-none border border-[var(--border-subtle)] focus:border-[#5865F2] resize-none overflow-y-auto placeholder:text-gray-600 text-sm"
+                            rows={5}
+                            placeholder="It's a empty void in here..."
+                          />
+                          <p className="text-[var(--text-muted)] text-[10px] mt-2 font-medium">Markdown and links are supported.</p>
+                        </div>
+                        <button 
+                          onClick={handleSaveBio}
+                          disabled={loading}
+                          className="bg-[#5865F2] hover:bg-[#4752C4] text-white px-5 py-2 rounded text-sm font-bold transition-all disabled:opacity-50"
+                        >
+                          {loading ? 'Saving...' : 'Save Description'}
+                        </button>
+                      </div>
+
+                      {/* Preview Section */}
+                      <div className="space-y-2">
+                        <p className="text-[var(--text-muted)] text-[12px] font-bold uppercase tracking-wider">Preview</p>
+                        <div className="bg-[var(--bg-tertiary)] rounded-lg overflow-hidden border border-[var(--border-subtle)] max-w-sm mx-auto md:mx-0 shadow-md">
+                          <div className="h-12 bg-[#5865F2]" />
+                          <div className="px-4 pb-4 -mt-6">
+                            <div className="w-12 h-12 rounded-full border-[3px] border-[var(--bg-tertiary)] bg-[var(--bg-tertiary)] overflow-hidden mb-2 relative">
+                               {profile?.photoURL ? (
+                                <img src={profile.photoURL} alt="Avatar" className="w-full h-full object-cover animate-fade-in" />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center text-sm font-bold bg-[#5865F2] text-white">
+                                  {profile?.displayName?.slice(0, 2)}
+                                </div>
+                              )}
+                              <div className={`absolute bottom-0 right-0 w-3 h-3 ${getStatusColor(profile?.status || 'online')} border-[2px] border-[#1E1F22] rounded-full`} />
+                            </div>
+                            <div className="bg-[var(--bg-secondary)] p-2.5 rounded-md border border-[var(--border-subtle)]">
+                              <h2 className="text-[var(--header-primary)] font-bold text-sm truncate">{displayNameText || profile?.displayName}</h2>
+                              <p className="text-[var(--text-muted)] text-[10px] uppercase font-bold tracking-wider mb-2">discord-user</p>
+                              
+                              <div className="h-[1px] bg-white/5 mb-2" />
+                              
+                              <h4 className="text-[var(--header-primary)] text-[9px] font-bold uppercase tracking-wider mb-1">About Me</h4>
+                              <p className="text-[var(--text-normal)] text-[11px] whitespace-pre-wrap leading-relaxed max-h-24 overflow-y-auto custom-scrollbar">
+                                {bioText || "Probably a super cool developer."}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 {/* Password & Authentication */}
                 <div className="space-y-4">
                   <h2 className="text-[var(--header-primary)] font-bold text-lg">Password and Authentication</h2>
@@ -994,88 +1152,6 @@ export default function ProfilePage() {
                     <button className="bg-[#DA373C] hover:bg-[#A1282D] text-white px-4 py-2 rounded text-sm font-medium transition-colors">
                       Delete Account
                     </button>
-                  </div>
-                </div>
-              </motion.div>
-            )}
-
-            {activeTab === 'profile' && (
-              <motion.div 
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="space-y-8"
-              >
-                <div className="space-y-2">
-                  <h1 className="text-2xl font-bold text-[var(--header-primary)]">User Profile</h1>
-                  <p className="text-[var(--text-muted)] text-sm">Change how you appear across all of your servers.</p>
-                </div>
-
-                <div className="h-[1px] bg-[var(--border-subtle)]" />
-
-                <div className="grid md:grid-cols-2 gap-10">
-                  <div className="space-y-8">
-                    <div>
-                      <p className="text-[var(--text-muted)] text-[12px] font-bold uppercase tracking-wider mb-2">Display Name</p>
-                      <input 
-                        type="text" 
-                        value={displayNameText}
-                        onChange={(e) => setDisplayNameText(e.target.value)}
-                        className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] p-2.5 rounded outline-none border border-[var(--border-subtle)] focus:border-[#5865F2]"
-                      />
-                    </div>
-
-                    <div className="h-[1px] bg-[var(--border-subtle)]" />
-
-                    <div>
-                      <p className="text-[var(--text-muted)] text-[12px] font-bold uppercase tracking-wider mb-2">About Me</p>
-                      <textarea 
-                        value={bioText}
-                        onChange={(e) => setBioText(e.target.value)}
-                        className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] p-3 rounded outline-none border border-[var(--border-subtle)] focus:border-[#5865F2] resize-none overflow-y-auto"
-                        rows={6}
-                        placeholder="It's a empty void in here..."
-                      />
-                      <p className="text-[var(--text-muted)] text-xs mt-2">markdown and links are supported.</p>
-                    </div>
-
-                    <button 
-                      onClick={handleSaveBio}
-                      disabled={loading}
-                      className="bg-[#5865F2] hover:bg-[#4752C4] text-white px-6 py-2.5 rounded font-medium transition-colors"
-                    >
-                      {loading ? 'Saving...' : 'Save Changes'}
-                    </button>
-                  </div>
-
-                  {/* Preview Section */}
-                  <div className="space-y-4">
-                    <p className="text-[var(--text-muted)] text-[12px] font-bold uppercase tracking-wider">Preview</p>
-                    <div className="bg-[var(--bg-tertiary)] rounded-lg overflow-hidden shadow-xl border border-[var(--border-subtle)]">
-                      <div className="h-16 bg-[#5865F2]" />
-                      <div className="px-4 pb-4 -mt-8">
-                        <div className="w-16 h-16 rounded-full border-[4px] border-[var(--bg-tertiary)] bg-[var(--bg-tertiary)] overflow-hidden mb-3 relative">
-                           {profile?.photoURL ? (
-                            <img src={profile.photoURL} alt="Avatar" className="w-full h-full object-cover" />
-                          ) : (
-                            <div className="w-full h-full flex items-center justify-center text-xl font-bold bg-[#5865F2] text-white">
-                              {profile?.displayName?.slice(0, 2)}
-                            </div>
-                          )}
-                          <div className={`absolute bottom-0 right-0 w-4 h-4 ${getStatusColor(profile?.status || 'online')} border-[3px] border-[#1E1F22] rounded-full`} />
-                        </div>
-                        <div className="bg-[var(--bg-secondary)] p-3 rounded-lg shadow-inner">
-                          <h2 className="text-[var(--header-primary)] font-bold">{displayNameText || profile?.displayName}</h2>
-                          <p className="text-[var(--text-muted)] text-xs font-medium mb-3">discord-user</p>
-                          
-                          <div className="h-[1px] bg-white/5 mb-3" />
-                          
-                          <h4 className="text-[var(--header-primary)] text-[10px] font-bold uppercase tracking-wider mb-1">About Me</h4>
-                          <p className="text-[var(--text-normal)] text-xs whitespace-pre-wrap leading-relaxed">
-                            {bioText || "Probably a super cool developer."}
-                          </p>
-                        </div>
-                      </div>
-                    </div>
                   </div>
                 </div>
               </motion.div>
@@ -1269,6 +1345,53 @@ export default function ProfilePage() {
                   )}
                 </div>
 
+                {/* Historical Daily Points Block */}
+                <div className="bg-[var(--bg-secondary)] rounded-2xl overflow-hidden border border-[var(--border-subtle)] shadow-xl p-5 md:p-6 space-y-4">
+                  <div className="flex items-center justify-between border-b border-white/5 pb-3">
+                    <div className="flex items-center gap-2">
+                      <Trophy className="w-5 h-5 text-[#F0B232]" />
+                      <h3 className="text-sm font-bold text-[var(--header-primary)]">14-Day Points History</h3>
+                    </div>
+                    <span className="text-[10px] uppercase font-black tracking-wider text-[var(--text-muted)]">Past 2 Weeks</span>
+                  </div>
+                  
+                  <div className="grid grid-cols-2 sm:grid-cols-7 gap-3 select-none">
+                    {getHistorical14Days().map((day) => {
+                      const [year, month, dateDay] = day.date.split('-').map(Number);
+                      const dateObj = new Date(year, month - 1, dateDay);
+                      const formattedDate = format(dateObj, 'EEE, MMM d');
+                      return (
+                        <div 
+                          key={day.date} 
+                          className={`flex flex-col items-center justify-between p-3 rounded-xl border transition-all duration-200 ${
+                            day.isToday 
+                              ? 'bg-[#5865F2]/10 border-[#5865F2]/40 text-[#5865F2]' 
+                              : 'bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:border-[var(--text-muted)]/20'
+                          }`}
+                        >
+                          <span className="text-[10px] font-bold text-center leading-tight truncate w-full">
+                            {day.isToday ? 'Today' : formattedDate}
+                          </span>
+                          
+                          <div className="my-2 flex flex-col items-center">
+                            <span className={`text-base font-black ${day.score > 0 ? (day.isToday ? 'text-[#5865F2]' : 'text-[var(--header-primary)]') : 'text-[var(--text-muted)]/40'}`}>
+                              {day.score}
+                            </span>
+                            <span className="text-[7px] font-black uppercase tracking-widest leading-none text-center block">pts</span>
+                          </div>
+
+                          <div className="w-full h-1 bg-[var(--bg-primary)] rounded-full overflow-hidden">
+                            <div 
+                              className={`h-full rounded-full ${day.score >= 85 ? 'bg-[#23A559]' : day.score >= 50 ? 'bg-[#5865F2]' : day.score > 0 ? 'bg-[#D97706]' : 'bg-transparent'}`} 
+                              style={{ width: `${Math.min(100, (day.score / 100) * 100)}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {/* Score Breakdown Section */}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div className="md:col-span-2 bg-gradient-to-br from-[#5865F2] to-[#4752C4] rounded-3xl p-6 text-white relative overflow-hidden shadow-xl border border-white/10">
@@ -1288,7 +1411,7 @@ export default function ProfilePage() {
                       <div className="grid grid-cols-4 gap-2 md:gap-4">
                         {[
                           { label: 'Tasks', score: currentScore.breakdown.tasks, max: 40, color: '#FFFFFF' },
-                          { label: 'Anki', score: currentScore.breakdown.anki, max: 30, color: '#FFFFFF' },
+                          { label: 'Flashcards', score: currentScore.breakdown.flashcards, max: 30, color: '#FFFFFF' },
                           { label: 'Practice', score: currentScore.breakdown.questions, max: 15, color: '#FFFFFF' },
                           { label: 'Hours', score: currentScore.breakdown.hours, max: 15, color: '#FFFFFF' }
                         ].map((item) => (
@@ -1342,13 +1465,39 @@ export default function ProfilePage() {
                     </div>
                     
                     <div className="flex flex-wrap items-end gap-3 md:gap-4 bg-[var(--bg-tertiary)] p-6 rounded-2xl border border-[var(--border-subtle)] shadow-inner w-full lg:w-auto">
+                      {currentDate.getDay() === 0 && (
+                        <div className="flex items-end gap-3 p-3 bg-white/5 rounded-xl border border-white/5 w-full lg:w-auto mb-2 lg:mb-0">
+                          <div className="flex-1 min-w-[90px] space-y-1.5">
+                            <label className="text-[10px] font-black text-[#5865F2] uppercase tracking-widest ml-1">Max Marks</label>
+                            <input 
+                              type="number" 
+                              min="1"
+                              value={testMaxMarks}
+                              onChange={(e) => setTestMaxMarks(e.target.value)}
+                              placeholder="e.g. 100"
+                              className="w-full bg-[var(--bg-primary)] text-[var(--text-normal)] p-3 rounded-xl border border-[var(--border-subtle)] focus:border-[#5865F2] outline-none text-center font-black text-sm transition-all hover:border-[var(--text-muted)]/30"
+                            />
+                          </div>
+                          <div className="flex-1 min-w-[90px] space-y-1.5">
+                            <label className="text-[10px] font-black text-[#6366f1] uppercase tracking-widest ml-1">Obtained</label>
+                            <input 
+                              type="number" 
+                              min="0"
+                              value={testObtainedMarks}
+                              onChange={(e) => setTestObtainedMarks(e.target.value)}
+                              placeholder="e.g. 85"
+                              className="w-full bg-[var(--bg-primary)] text-[var(--text-normal)] p-3 rounded-xl border border-[var(--border-subtle)] focus:border-[#5865F2] outline-none text-center font-black text-sm transition-all hover:border-[var(--text-muted)]/30"
+                            />
+                          </div>
+                        </div>
+                      )}
                       <div className="flex-1 min-w-[80px] space-y-1.5">
-                        <label className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest ml-1">Anki Cards</label>
+                        <label className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest ml-1">Flashcards</label>
                         <input 
                           type="number" 
                           min="0"
-                          value={ankiRevision}
-                          onChange={(e) => setAnkiRevision(e.target.value)}
+                          value={flashcardsRevision}
+                          onChange={(e) => setFlashcardsRevision(e.target.value)}
                           className="w-full bg-[var(--bg-primary)] text-[var(--text-normal)] p-3 rounded-xl border border-[var(--border-subtle)] focus:border-[#5865F2] outline-none text-center font-black text-sm transition-all hover:border-[var(--text-muted)]/30"
                         />
                       </div>
@@ -1398,13 +1547,13 @@ export default function ProfilePage() {
                     <div className="space-y-4">
                       <h4 className="text-[11px] font-black text-[var(--text-muted)] uppercase tracking-widest flex items-center gap-2 px-1">
                         <div className="w-1.5 h-1.5 rounded-full bg-[#23A559]" />
-                        Anki Mastery Map
+                        Flashcard Mastery Map
                       </h4>
                       <div className="bg-[var(--bg-tertiary)] p-6 rounded-2xl border border-[var(--border-subtle)] heatmap-compact flex flex-col items-center shadow-2xl">
                         <CalendarHeatmap
                           startDate={subDays(new Date(), 80)}
                           endDate={new Date()}
-                          values={allDailyStats.map(s => ({ date: s.date, count: s.ankiRevision }))}
+                          values={allDailyStats.map(s => ({ date: s.date, count: s.flashcardsRevision }))}
                           classForValue={(value) => {
                             if (!value || value.count === 0) return 'color-empty';
                             if (value.count < 50) return 'color-scale-1';
@@ -1413,28 +1562,28 @@ export default function ProfilePage() {
                             return 'color-scale-4';
                           }}
                           tooltipDataAttrs={(value: any) => ({
-                            'data-tooltip-id': 'anki-tooltip',
-                            'data-tooltip-content': value.date ? `${value.date}: ${value.count} cards` : 'No cards revised',
+                            'data-tooltip-id': 'flashcards-tooltip',
+                            'data-tooltip-content': value.date ? `${value.date}: ${value.count} flashcards` : 'No flashcards revised',
                           })}
                         />
-                        <Tooltip id="anki-tooltip" />
+                        <Tooltip id="flashcards-tooltip" />
                         
                         <div className="w-full flex items-center justify-center gap-10 mt-6 pt-5 border-t border-white/[0.03]">
                           <div className="flex items-center gap-3 group/streak">
                             <div className="p-2 bg-[#D97706]/10 rounded-lg group-hover/streak:bg-[#D97706]/20 transition-colors">
-                              <Flame className={`w-4 h-4 ${ankiStreaks.current > 0 ? 'text-[#D97706]' : 'text-[var(--text-muted)] opacity-30'}`} />
+                              <Flame className={`w-4 h-4 ${flashcardsStreaks.current > 0 ? 'text-[#D97706]' : 'text-[var(--text-muted)] opacity-30'}`} />
                             </div>
                             <div className="flex flex-col">
-                              <span className="text-sm font-black text-[var(--header-primary)] leading-none tracking-tight">{ankiStreaks.current}d</span>
+                              <span className="text-sm font-black text-[var(--header-primary)] leading-none tracking-tight">{flashcardsStreaks.current}d</span>
                               <span className="text-[8px] font-bold text-[var(--text-muted)] uppercase tracking-widest mt-1 opacity-60">Current Streak</span>
                             </div>
                           </div>
                           <div className="flex items-center gap-3 group/best">
                             <div className="p-2 bg-[#5865F2]/10 rounded-lg group-hover/best:bg-[#5865F2]/20 transition-colors">
-                              <Trophy className={`w-4 h-4 ${ankiStreaks.highest > 0 ? 'text-[#5865F2]' : 'text-[var(--text-muted)] opacity-30'}`} />
+                              <Trophy className={`w-4 h-4 ${flashcardsStreaks.highest > 0 ? 'text-[#5865F2]' : 'text-[var(--text-muted)] opacity-30'}`} />
                             </div>
                             <div className="flex flex-col">
-                              <span className="text-sm font-black text-[var(--header-primary)] leading-none tracking-tight">{ankiStreaks.highest}d</span>
+                              <span className="text-sm font-black text-[var(--header-primary)] leading-none tracking-tight">{flashcardsStreaks.highest}d</span>
                               <span className="text-[8px] font-bold text-[var(--text-muted)] uppercase tracking-widest mt-1 opacity-60">Personal Best</span>
                             </div>
                           </div>
@@ -1514,32 +1663,43 @@ export default function ProfilePage() {
                         </div>
 
                         {/* Bars */}
-                        <div className="relative z-10 w-full flex items-end justify-between pr-10">
-                          {weeklyData.map((day) => (
-                            <div key={day.date} className="flex flex-col items-center gap-3 group/bar relative">
-                              {/* Hover Value Label */}
-                              <div className="absolute -top-7 left-1/2 -translate-x-1/2 opacity-0 group-hover/bar:opacity-100 transition-all duration-200 pointer-events-none scale-90 group-hover/bar:scale-100 z-20">
-                                <span className="text-[10px] font-black text-white bg-[#5865F2] px-2 py-0.5 rounded-md shadow-xl border border-white/10 whitespace-nowrap">
-                                  {day.hours.toFixed(1)}h
+                        <div className="relative z-10 w-full flex items-end justify-between pr-6 sm:pr-10 gap-1 sm:gap-2">
+                          {weeklyData.map((day) => {
+                            const isSelected = selectedBarDate === day.date;
+                            return (
+                              <div 
+                                key={day.date} 
+                                onClick={() => setSelectedBarDate(isSelected ? null : day.date)}
+                                className="flex flex-col items-center gap-3 group/bar relative cursor-pointer mx-0.5 sm:mx-1 flex-1 min-w-0 max-w-[40px] select-none"
+                              >
+                                {/* Hover Value Label */}
+                                <div className={`absolute -top-7 left-1/2 -translate-x-1/2 transition-all duration-200 pointer-events-none scale-90 z-20 ${
+                                  isSelected ? 'opacity-100 scale-100' : 'opacity-0 group-hover/bar:opacity-100 group-hover/bar:scale-100'
+                                }`}>
+                                  <span className="text-[10px] font-black text-white bg-[#5865F2] px-2 py-0.5 rounded-md shadow-xl border border-white/10 whitespace-nowrap">
+                                    {day.hours.toFixed(1)}h
+                                  </span>
+                                </div>
+                                
+                                <div className={`relative w-full max-w-[22px] sm:max-w-[32px] bg-[var(--bg-modifier-selected)]/20 rounded-t-sm rounded-b-sm h-32 transition-colors overflow-hidden ${
+                                  isSelected ? 'bg-[var(--bg-modifier-selected)]/40' : 'group-hover/bar:bg-[var(--bg-modifier-selected)]/40'
+                                }`}>
+                                  <div className="w-full h-full absolute inset-0">
+                                    <motion.div 
+                                      whileHover={{ opacity: 0.9 }}
+                                      initial={{ height: 0 }}
+                                      animate={{ height: `${(day.hours / maxHours) * 100}%` }}
+                                      transition={{ duration: 1, ease: [0.23, 1, 0.32, 1] }}
+                                      className={`w-full absolute bottom-0 rounded-t-sm ${day.isToday ? 'bg-[#5865F2]' : 'bg-[var(--text-muted)]/60'}`}
+                                    />
+                                  </div>
+                                </div>
+                                <span className={`text-[10px] font-black uppercase tracking-widest ${day.isToday ? 'text-[var(--header-primary)]' : 'text-[var(--text-muted)] opacity-40'}`}>
+                                  {day.dayName}
                                 </span>
                               </div>
-                              
-                              <div className="relative w-8 md:w-10 bg-[var(--bg-modifier-selected)]/20 rounded-t-sm rounded-b-sm h-32 transition-colors group-hover/bar:bg-[var(--bg-modifier-selected)]/40 overflow-hidden">
-                                <div className="w-full h-full absolute inset-0">
-                                  <motion.div 
-                                    whileHover={{ opacity: 0.9 }}
-                                    initial={{ height: 0 }}
-                                    animate={{ height: `${(day.hours / maxHours) * 100}%` }}
-                                    transition={{ duration: 1, ease: [0.23, 1, 0.32, 1] }}
-                                    className={`w-full absolute bottom-0 rounded-t-sm ${day.isToday ? 'bg-[#5865F2]' : 'bg-[var(--text-muted)]/60'}`}
-                                  />
-                                </div>
-                              </div>
-                              <span className={`text-[10px] font-black uppercase tracking-widest ${day.isToday ? 'text-[var(--header-primary)]' : 'text-[var(--text-muted)] opacity-40'}`}>
-                                {day.dayName}
-                              </span>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
 

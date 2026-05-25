@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { handleFirebaseError, OperationType } from '../../lib/firebase';
+import { useAuth } from '../../context/AuthContext';
 
 export default function GlobalMonitoring() {
   const [channels, setChannels] = useState<any[]>([]);
@@ -26,11 +27,13 @@ export default function GlobalMonitoring() {
   const [isClearing, setIsClearing] = useState(false);
   const [confirmClear, setConfirmClear] = useState<boolean>(false);
   const [confirmDeleteChannel, setConfirmDeleteChannel] = useState<boolean>(false);
+  const { roomId } = useAuth();
 
   useEffect(() => {
     const fetchChannels = async () => {
+      if (!roomId) return;
       try {
-        const snap = await getDocs(collection(db, 'channels'));
+        const snap = await getDocs(collection(db, 'rooms', roomId, 'channels'));
         setChannels(snap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
         if (snap.docs.length > 0) setSelectedChannel(snap.docs[0].id);
       } catch (error) {
@@ -38,13 +41,13 @@ export default function GlobalMonitoring() {
       }
     };
     fetchChannels();
-  }, []);
+  }, [roomId]);
 
   useEffect(() => {
-    if (!selectedChannel) return;
+    if (!selectedChannel || !roomId) return;
 
     const q = query(
-      collection(db, 'channels', selectedChannel, 'messages'),
+      collection(db, 'rooms', roomId, 'channels', selectedChannel, 'messages'),
       orderBy('createdAt', 'desc'),
       limit(50)
     );
@@ -54,14 +57,14 @@ export default function GlobalMonitoring() {
       console.error('Error in message snapshot:', error);
     });
     return () => unsubscribe();
-  }, [selectedChannel]);
+  }, [selectedChannel, roomId]);
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedChannel || !inputText.trim() || !auth.currentUser) return;
+    if (!selectedChannel || !inputText.trim() || !auth.currentUser || !roomId) return;
 
     setSending(true);
-    const path = `channels/${selectedChannel}/messages`;
+    const path = `rooms/${roomId}/channels/${selectedChannel}/messages`;
     
     try {
       const senderName = auth.currentUser.displayName || auth.currentUser.email?.split('@')[0] || 'System Admin';
@@ -87,7 +90,7 @@ export default function GlobalMonitoring() {
   };
 
   const handleDeleteMessage = async () => {
-    if (!selectedChannel || !confirmDelete) return;
+    if (!selectedChannel || !confirmDelete || !roomId) return;
 
     const { id: messageId } = confirmDelete;
     console.log(`[Admin] Confirmed deletion for: ${messageId}`);
@@ -96,29 +99,29 @@ export default function GlobalMonitoring() {
     setConfirmDelete(null); // Close modal
     
     try {
-      const messageRef = doc(db, 'channels', selectedChannel, 'messages', messageId);
+      const messageRef = doc(db, 'rooms', roomId, 'channels', selectedChannel, 'messages', messageId);
       await deleteDoc(messageRef);
       console.log('[Admin] Message successfully purged from Firestore');
     } catch (error: any) {
       console.error('[Admin] Firestore Delete Error:', error);
       alert(`Critical Deletion Error: ${error.message || 'Permission Denied'}`);
-      handleFirebaseError(error, OperationType.DELETE, `channels/${selectedChannel}/messages/${messageId}`);
+      handleFirebaseError(error, OperationType.DELETE, `rooms/${roomId}/channels/${selectedChannel}/messages/${messageId}`);
     } finally {
       setDeletingId(null);
     }
   };
 
   const handleClearAllMessages = async () => {
-    if (!selectedChannel) return;
+    if (!selectedChannel || !roomId) return;
     setIsClearing(true);
     setConfirmClear(false);
 
     try {
-      const q = query(collection(db, 'channels', selectedChannel, 'messages'));
+      const q = query(collection(db, 'rooms', roomId, 'channels', selectedChannel, 'messages'));
       const snap = await getDocs(q);
       
       const deletePromises = snap.docs.map(messageDoc => 
-        deleteDoc(doc(db, 'channels', selectedChannel, 'messages', messageDoc.id))
+        deleteDoc(doc(db, 'rooms', roomId, 'channels', selectedChannel, 'messages', messageDoc.id))
       );
       
       await Promise.all(deletePromises);
@@ -132,15 +135,15 @@ export default function GlobalMonitoring() {
   };
 
   const handleDeleteChannel = async () => {
-    if (!selectedChannel) return;
+    if (!selectedChannel || !roomId) return;
     setConfirmDeleteChannel(false);
 
     try {
-      await deleteDoc(doc(db, 'channels', selectedChannel));
+      await deleteDoc(doc(db, 'rooms', roomId, 'channels', selectedChannel));
       console.log(`[Admin] Deleted channel: ${selectedChannel}`);
       setSelectedChannel(null);
       // Refresh list
-      const snap = await getDocs(collection(db, 'channels'));
+      const snap = await getDocs(collection(db, 'rooms', roomId, 'channels'));
       setChannels(snap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
     } catch (error) {
       console.error('[Admin] Error deleting channel:', error);

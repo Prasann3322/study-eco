@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
+import { useAuth } from '../context/AuthContext';
 
 interface AnnouncementsViewProps {
   isOpen: boolean;
@@ -41,14 +42,15 @@ function handleFirestoreError(error: unknown, operationType: OperationType, path
 }
 
 export default function AnnouncementsView({ isOpen, onClose }: AnnouncementsViewProps) {
+  const { roomId } = useAuth();
   const [announcements, setAnnouncements] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !roomId) return;
 
     const q = query(
-      collection(db, 'announcements'),
+      collection(db, 'rooms', roomId, 'announcements'),
       orderBy('createdAt', 'desc'),
       limit(20)
     );
@@ -56,10 +58,10 @@ export default function AnnouncementsView({ isOpen, onClose }: AnnouncementsView
     const unsubscribe = onSnapshot(q, (snap) => {
       setAnnouncements(snap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
       setLoading(false);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, 'announcements'));
+    }, (error) => handleFirestoreError(error, OperationType.LIST, `rooms/${roomId}/announcements`));
 
     return () => unsubscribe();
-  }, [isOpen]);
+  }, [isOpen, roomId]);
 
   return (
     <AnimatePresence>

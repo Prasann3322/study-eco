@@ -4,6 +4,7 @@ dotenv.config();
 import express from "express";
 import path from "path";
 import geminiRouter from "./server/api/gemini";
+import messagesRouter from "./server/api/messages";
 
 async function startServer() {
   const app = express();
@@ -13,6 +14,7 @@ async function startServer() {
 
   // API Routes
   app.use("/api/gemini", geminiRouter);
+  app.use("/api/messages", messagesRouter);
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {

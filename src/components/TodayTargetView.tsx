@@ -68,7 +68,7 @@ const CircularProgress = ({ percentage, sizePoint = 44, strokeWidth = 3 }: { per
 };
 
 export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
-  const { user: authUser, impersonatedUser } = useAuth();
+  const { user: authUser, impersonatedUser, roomId } = useAuth();
   const user = impersonatedUser || authUser;
   const isImpersonating = !!impersonatedUser;
 
@@ -79,9 +79,11 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
   const [currentDayStr, setCurrentDayStr] = useState(format(new Date(), 'yyyy-MM-dd'));
 
   // Stats State
-  const [ankiRevision, setAnkiRevision] = useState<number | string>(0);
+  const [flashcardsRevision, setFlashcardsRevision] = useState<number | string>(0);
   const [practiceQuestions, setPracticeQuestions] = useState<number | string>(0);
   const [studyHours, setStudyHours] = useState<number | string>(0);
+  const [testMaxMarks, setTestMaxMarks] = useState<number | string>('');
+  const [testObtainedMarks, setTestObtainedMarks] = useState<number | string>('');
   const [isSavingStats, setIsSavingStats] = useState(false);
   const [profile, setProfile] = useState<any>(null);
 
@@ -93,9 +95,11 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
       if (snap.exists()) setProfile(snap.data());
     });
 
-    // Fetch Todos
+    if (!roomId) return;
+
+    // Fetch Todos inside room sandbox
     const todosQuery = query(
-      collection(db, 'users', user.uid, 'todos'),
+      collection(db, 'rooms', roomId, 'users', user.uid, 'todos'),
       orderBy('createdAt', 'desc')
     );
 
@@ -105,16 +109,24 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
         ...doc.data()
       }));
       setTodos(todosData);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, `users/${user.uid}/todos`));
+    }, (error) => handleFirestoreError(error, OperationType.LIST, `rooms/${roomId}/users/${user.uid}/todos`));
 
-    // Fetch Today's Stats
-    const statsDocRef = doc(db, 'users', user.uid, 'dailyStats', currentDayStr);
+    // Fetch Today's Stats inside room sandbox
+    const statsDocRef = doc(db, 'rooms', roomId, 'users', user.uid, 'dailyStats', currentDayStr);
     const unsubStats = onSnapshot(statsDocRef, (snap) => {
       if (snap.exists()) {
         const data = snap.data();
-        setAnkiRevision(data.ankiRevision || 0);
+        setFlashcardsRevision(data.flashcardsRevision || 0);
         setPracticeQuestions(data.practiceQuestions || 0);
         setStudyHours(data.studyHours || 0);
+        setTestMaxMarks(data.testMaxMarks !== undefined ? data.testMaxMarks : '');
+        setTestObtainedMarks(data.testObtainedMarks !== undefined ? data.testObtainedMarks : '');
+      } else {
+        setFlashcardsRevision(0);
+        setPracticeQuestions(0);
+        setStudyHours(0);
+        setTestMaxMarks('');
+        setTestObtainedMarks('');
       }
     });
 
@@ -123,7 +135,7 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
       unsubscribeTodos();
       unsubStats();
     };
-  }, [user, currentDayStr]);
+  }, [user, currentDayStr, roomId]);
 
   const activeTodos = todos.filter(t => {
     const createdDate = t.createdAt ? t.createdAt.toDate() : new Date();
@@ -150,17 +162,21 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
   const strictlyTodayProgress = strictlyTodayTotal > 0 ? (strictlyTodayCompleted / strictlyTodayTotal) * 100 : 0;
 
   const calculatePoints = (
-    anki: number | string = ankiRevision, 
+    flashcards: number | string = flashcardsRevision, 
     qs: number | string = practiceQuestions, 
     hrs: number | string = studyHours,
     tCompleted: number = strictlyTodayCompleted,
-    tTotal: number = strictlyTodayTotal
+    tTotal: number = strictlyTodayTotal,
+    tMaxMarks: number | string = testMaxMarks,
+    tObtainedMarks: number | string = testObtainedMarks
   ) => {
-    const ankiCards = parseInt(anki.toString()) || 0;
+    const isSundayDate = currentDate.getDay() === 0;
+
+    const flashcardsCards = parseInt(flashcards.toString()) || 0;
     const practiceQs = parseInt(qs.toString()) || 0;
     const studyHrs = parseFloat(hrs.toString()) || 0;
-    
-    const taskScore = tTotal > 0 ? (tCompleted / tTotal) * 40 : 0;
+    const maxM = parseFloat(tMaxMarks.toString()) || 0;
+    const obtM = parseFloat(tObtainedMarks.toString()) || 0;
     
     const getDiminishedPoints = (val: number, standard: number, elite: number, baseWeight: number, maxWeight: number) => {
       if (val <= 0) return 0;
@@ -173,27 +189,67 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
       return baseWeight + bonus + postEliteBonus;
     };
 
-    const s_anki = getDiminishedPoints(ankiCards, 70, 150, 15, 30);
-    const s_qs = getDiminishedPoints(practiceQs, 50, 150, 7.5, 15);
-    const s_hrs = getDiminishedPoints(studyHrs, 7, 13, 7.5, 15);
-    
-    const total = Math.round(taskScore + s_anki + s_qs + s_hrs);
-    return {
-      total,
-      breakdown: {
-        tasks: Math.round(taskScore),
-        anki: Math.round(s_anki),
-        questions: Math.round(s_qs),
-        hours: Math.round(s_hrs)
-      }
-    };
+    if (isSundayDate) {
+      // Sunday-only priority system logic:
+      // 1. Test Marks percentage: Max 40 points
+      // 2. Todos: Max 30 points
+      // 3. Flashcards: Max 15 points (base 7.5, max 15)
+      // 4. Practice Qs: Max 7.5 points (base 3.75, max 7.5)
+      // 5. Study Hours: Max 7.5 points (base 3.75, max 7.5)
+      const testPercent = maxM > 0 ? (Math.min(obtM, maxM) / maxM) * 100 : 0;
+      const testScore = (testPercent / 100) * 40;
+
+      const taskScore = tTotal > 0 ? (tCompleted / tTotal) * 30 : 0;
+
+      const s_flashcards = getDiminishedPoints(flashcardsCards, 70, 150, 7.5, 15);
+      const s_qs = getDiminishedPoints(practiceQs, 50, 150, 3.75, 7.5);
+      const s_hrs = getDiminishedPoints(studyHrs, 7, 13, 3.75, 7.5);
+
+      const total = Math.round(testScore + taskScore + s_flashcards + s_qs + s_hrs);
+      return {
+        total,
+        breakdown: {
+          test: Math.round(testScore),
+          tasks: Math.round(taskScore),
+          flashcards: Math.round(s_flashcards),
+          questions: Math.round(s_qs),
+          hours: Math.round(s_hrs)
+        }
+      };
+    } else {
+      // Rest of the days basic logic kept exactly as it is right now
+      const taskScore = tTotal > 0 ? (tCompleted / tTotal) * 40 : 0;
+
+      const s_flashcards = getDiminishedPoints(flashcardsCards, 70, 150, 15, 30);
+      const s_qs = getDiminishedPoints(practiceQs, 50, 150, 7.5, 15);
+      const s_hrs = getDiminishedPoints(studyHrs, 7, 13, 7.5, 15);
+      
+      const total = Math.round(taskScore + s_flashcards + s_qs + s_hrs);
+      return {
+        total,
+        breakdown: {
+          test: 0,
+          tasks: Math.round(taskScore),
+          flashcards: Math.round(s_flashcards),
+          questions: Math.round(s_qs),
+          hours: Math.round(s_hrs)
+        }
+      };
+    }
   };
 
   const currentScore = calculatePoints();
 
   // Auto-sync stats to leaderboard
   useEffect(() => {
-    if (!user || isImpersonating || strictlyTodayTotal === 0 && parseInt(ankiRevision.toString()) === 0 && parseInt(practiceQuestions.toString()) === 0 && parseFloat(studyHours.toString()) === 0) return;
+    const isSundayDate = currentDate.getDay() === 0;
+    const hasNoActivity = strictlyTodayTotal === 0 && 
+                          parseInt(flashcardsRevision.toString()) === 0 && 
+                          parseInt(practiceQuestions.toString()) === 0 && 
+                          parseFloat(studyHours.toString()) === 0 &&
+                          (!isSundayDate || (parseInt(testMaxMarks.toString()) === 0 && parseInt(testObtainedMarks.toString()) === 0));
+
+    if (!user || isImpersonating || hasNoActivity) return;
 
     const timer = setTimeout(() => {
       handleSaveStats();
@@ -203,9 +259,11 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
   }, [
     strictlyTodayCompleted, 
     strictlyTodayTotal, 
-    ankiRevision, 
+    flashcardsRevision, 
     practiceQuestions, 
     studyHours,
+    testMaxMarks,
+    testObtainedMarks,
     user?.uid
   ]);
 
@@ -214,10 +272,16 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
     setIsSavingStats(true);
 
     const scoreData = calculatePoints();
+    const isSundayDate = currentDate.getDay() === 0;
+
     const statsData = {
-      ankiRevision: Math.max(0, parseInt(ankiRevision.toString()) || 0),
+      flashcardsRevision: Math.max(0, parseInt(flashcardsRevision.toString()) || 0),
       practiceQuestions: Math.max(0, parseInt(practiceQuestions.toString()) || 0),
       studyHours: Math.max(0, parseFloat(studyHours.toString()) || 0),
+      ...(isSundayDate && {
+        testMaxMarks: Math.max(0, parseFloat(testMaxMarks.toString()) || 0),
+        testObtainedMarks: Math.max(0, parseFloat(testObtainedMarks.toString()) || 0),
+      }),
       dailyPointScore: scoreData.total,
       scoreBreakdown: scoreData.breakdown,
       updatedAt: serverTimestamp(),
@@ -230,8 +294,8 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
     try {
       // Create a predictable document ID for global stats: userId_date
       const globalStatId = `${user.uid}_${currentDayStr}`;
-      const userPath = `users/${user.uid}/dailyStats/${currentDayStr}`;
-      const globalPath = `globalDailyStats/${globalStatId}`;
+      const userPath = `rooms/${roomId}/users/${user.uid}/dailyStats/${currentDayStr}`;
+      const globalPath = `rooms/${roomId}/globalDailyStats/${globalStatId}`;
       
       // Update local user stats (subcollection)
       try {
@@ -260,10 +324,10 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
 
   const handleAddTodo = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || !newTodoText.trim() || isImpersonating) return;
+    if (!user || !newTodoText.trim() || isImpersonating || !roomId) return;
 
     try {
-      await addDoc(collection(db, `users/${user.uid}/todos`), {
+      await addDoc(collection(db, `rooms/${roomId}/users/${user.uid}/todos`), {
         text: newTodoText,
         completed: false,
         createdAt: serverTimestamp(),
@@ -272,31 +336,31 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
       setNewTodoText('');
       setNewTodoDueDate('today');
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `users/${user.uid}/todos`);
+      handleFirestoreError(error, OperationType.CREATE, `rooms/${roomId}/users/${user.uid}/todos`);
     }
   };
 
   const handleToggleTodo = async (todoId: string, completed: boolean) => {
-    if (!user || isImpersonating) return;
+    if (!user || isImpersonating || !roomId) return;
     try {
       if (!completed) {
         soundService.play(SOUNDS.SUCCESS);
       }
-      await updateDoc(doc(db, `users/${user.uid}/todos`, todoId), {
+      await updateDoc(doc(db, `rooms/${roomId}/users/${user.uid}/todos`, todoId), {
         completed: !completed,
         completedAt: !completed ? serverTimestamp() : null
       });
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `users/${user.uid}/todos/${todoId}`);
+      handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomId}/users/${user.uid}/todos/${todoId}`);
     }
   };
 
   const handleDeleteTodo = async (todoId: string) => {
-    if (!user || isImpersonating) return;
+    if (!user || isImpersonating || !roomId) return;
     try {
-      await deleteDoc(doc(db, `users/${user.uid}/todos`, todoId));
+      await deleteDoc(doc(db, `rooms/${roomId}/users/${user.uid}/todos`, todoId));
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `users/${user.uid}/todos/${todoId}`);
+      handleFirestoreError(error, OperationType.DELETE, `rooms/${roomId}/users/${user.uid}/todos/${todoId}`);
     }
   };
 
@@ -485,10 +549,11 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
                   
                   <div className="space-y-3">
                     {[
-                      { label: 'Tasks', score: currentScore.breakdown.tasks, max: 40 },
-                      { label: 'Anki', score: currentScore.breakdown.anki, max: 30 },
-                      { label: 'Questions', score: currentScore.breakdown.questions, max: 15 },
-                      { label: 'Hours', score: currentScore.breakdown.hours, max: 15 }
+                      ...(currentDate.getDay() === 0 ? [{ label: 'Test', score: currentScore.breakdown.test, max: 40 }] : []),
+                      { label: 'Tasks', score: currentScore.breakdown.tasks, max: currentDate.getDay() === 0 ? 30 : 40 },
+                      { label: 'Flashcards', score: currentScore.breakdown.flashcards, max: currentDate.getDay() === 0 ? 15 : 30 },
+                      { label: 'Questions', score: currentScore.breakdown.questions, max: currentDate.getDay() === 0 ? 7.5 : 15 },
+                      { label: 'Hours', score: currentScore.breakdown.hours, max: currentDate.getDay() === 0 ? 7.5 : 15 }
                     ].map((item) => (
                       <div key={item.label} className="space-y-1">
                         <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-widest">
@@ -519,13 +584,48 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
                 </div>
 
                 <div className="space-y-4">
+                  {currentDate.getDay() === 0 && (
+                    <div className="grid grid-cols-2 gap-3 p-3 bg-white/5 rounded-xl border border-white/5">
+                      <div className="space-y-1.5 col-span-2">
+                        <label className="text-[10px] font-black text-[#5865F2] uppercase tracking-widest flex items-center gap-1.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#5865F2]" />
+                          Sunday Test Score
+                        </label>
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-widest ml-1">Max Marks</label>
+                        <input 
+                          type="number" 
+                          min="1"
+                          value={testMaxMarks}
+                          onChange={(e) => setTestMaxMarks(e.target.value)}
+                          disabled={isImpersonating}
+                          placeholder="e.g. 100"
+                          className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] p-3 rounded-xl border border-transparent focus:border-[#5865F2] outline-none font-bold text-sm transition-all"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-widest ml-1">Obtained</label>
+                        <input 
+                          type="number" 
+                          min="0"
+                          value={testObtainedMarks}
+                          onChange={(e) => setTestObtainedMarks(e.target.value)}
+                          disabled={isImpersonating}
+                          placeholder="e.g. 85"
+                          className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] p-3 rounded-xl border border-transparent focus:border-[#5865F2] outline-none font-bold text-sm transition-all"
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   <div className="space-y-1.5">
-                    <label className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-widest ml-1">Anki Cards</label>
+                    <label className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-widest ml-1">Flashcards</label>
                     <input 
                       type="number" 
                       min="0"
-                      value={ankiRevision}
-                      onChange={(e) => setAnkiRevision(e.target.value)}
+                      value={flashcardsRevision}
+                      onChange={(e) => setFlashcardsRevision(e.target.value)}
                       disabled={isImpersonating}
                       className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] p-3 rounded-xl border border-transparent focus:border-[#5865F2] outline-none font-bold text-sm transition-all"
                     />
