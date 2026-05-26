@@ -12,7 +12,8 @@ import {
   X,
   Sun,
   Moon,
-  FolderOpen
+  FolderOpen,
+  Terminal
 } from 'lucide-react';
 import { auth, db } from '../../lib/firebase';
 import { signOut } from 'firebase/auth';
@@ -26,11 +27,14 @@ interface AdminLayoutProps {
 export default function AdminLayout({ children }: AdminLayoutProps) {
   const navigate = useNavigate();
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const { roomId, isSuperAdmin, setRoomId } = useAuth();
+  const { roomId, isSuperAdmin, userRole, adminRoomId, setRoomId } = useAuth();
   const [rooms, setRooms] = useState<string[]>([]);
   const [isLightMode, setIsLightMode] = useState(() => {
     return localStorage.getItem('admin-theme') === 'light';
   });
+
+  // Guard Condition: If logged-in user is NOT Super Admin AND their profile's adminRoomId !== active state roomId, block view and show overlay.
+  const isAuthorized = isSuperAdmin || (userRole === 'admin' && adminRoomId === roomId);
 
   useEffect(() => {
     if (isSuperAdmin) {
@@ -62,6 +66,32 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
   };
 
   const toggleSidebar = () => setIsSidebarOpen(!isSidebarOpen);
+
+  if (!isAuthorized) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen bg-[#1E1F22] text-white p-6">
+        <div className="max-w-md w-full bg-[#2B2D31] p-8 rounded-2xl border border-[#ED4245]/30 shadow-2xl text-center">
+          <div className="w-16 h-16 bg-[#ED4245]/10 text-[#ED4245] rounded-full flex items-center justify-center mx-auto mb-6">
+            <ShieldCheck className="w-8 h-8" />
+          </div>
+          <h2 className="text-xl font-bold text-[#ED4245] mb-3">Unauthorized Access</h2>
+          <p className="text-sm text-[#B5BAC1] mb-6">
+            You do not have permission to manage this room.
+          </p>
+          <div className="text-xs font-mono bg-[#1E1F22] p-4 rounded-xl text-[#949BA4] mb-8 border border-[#3f4147] text-left space-y-1">
+            <div><span className="text-[#5865F2] font-bold">Active Room ID:</span> <span className="text-white">{roomId || 'N/A'}</span></div>
+            <div><span className="text-[#5865F2] font-bold">Your Designated Room:</span> <span className="text-white">{adminRoomId || 'None'}</span></div>
+          </div>
+          <button 
+            onClick={handleLogout}
+            className="w-full py-3 bg-[#5865F2] hover:bg-[#4752C4] text-white rounded-xl font-bold text-sm transition-colors shadow-lg"
+          >
+            Logout session
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={`flex h-screen bg-[var(--bg-primary)] text-[var(--text-normal)] font-sans overflow-hidden transition-colors duration-300 ${isLightMode ? 'light' : ''}`}>
@@ -146,6 +176,22 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
               <LayoutDashboard className="w-5 h-5" />
               Overview
             </AdminNavLink>
+            {isSuperAdmin && (
+              <>
+                <AdminNavLink to="/admin/feedbacks" onClick={() => setIsSidebarOpen(false)}>
+                  <MessageSquare className="w-5 h-5" />
+                  User Feedbacks
+                </AdminNavLink>
+                <AdminNavLink to="/admin/registry" onClick={() => setIsSidebarOpen(false)}>
+                  <ShieldCheck className="w-5 h-5 text-amber-500" />
+                  User Registry
+                </AdminNavLink>
+              </>
+            )}
+            <AdminNavLink to="/admin/metrics" onClick={() => setIsSidebarOpen(false)}>
+              <FolderOpen className="w-5 h-5" />
+              Metrics Config
+            </AdminNavLink>
             <AdminNavLink to="/admin/users" onClick={() => setIsSidebarOpen(false)}>
               <Users className="w-5 h-5" />
               Users
@@ -165,10 +211,10 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
           </nav>
         </div>
 
-        <div className="mt-auto p-6 border-t border-[var(--border-subtle)]">
+        <div className="mt-auto p-6 border-t border-[var(--border-subtle)] flex flex-col gap-2">
           <button 
             onClick={handleLogout}
-            className="flex items-center gap-3 px-4 py-3 w-full rounded-xl text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-modifier-hover)] transition-all text-sm font-medium"
+            className="flex items-center gap-3 px-4 py-2.5 w-full rounded-xl text-white bg-[#ED4245] hover:bg-[#C03537] transition-all text-sm font-bold shadow-md shadow-[#ED4245]/10"
           >
             <LogOut className="w-5 h-5" />
             Logout

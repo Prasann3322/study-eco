@@ -55,6 +55,8 @@ export function useNotifications() {
         }
       });
       setMentions(counts);
+    }, (err) => {
+      console.warn('[useNotifications] Mentions listener permission warning/error:', err);
     });
 
     return () => {

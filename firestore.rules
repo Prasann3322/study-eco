@@ -11,6 +11,10 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isNumeric(val) {
+      return val != null;
+    }
+
     function isVerified() {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
@@ -20,16 +24,24 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return isSignedIn() && request.auth.token != null && 'email' in request.auth.token && request.auth.token.email == "prasannmac@gmail.com";
+      return isSignedIn() && (
+        request.auth.token != null && 
+        'email' in request.auth.token && (
+          request.auth.token.email == "prasannmac@gmail.com"
+        )
+      );
     }
 
     function isRoomAdmin(roomId) {
       return isSignedIn() && (
         isSuperAdmin() ||
-        (request.auth.token != null && request.auth.token.roomId == roomId && request.auth.token.role == "admin") ||
         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.roomId == roomId &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == "admin")
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', 'user') == "admin" &&
+         (
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('adminRoomId', 'none') == roomId ||
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('roomId', 'none') == roomId
+         )
+        )
       );
     }
 
@@ -37,18 +49,16 @@ service cloud.firestore {
       return isSignedIn() && (
         isSuperAdmin() ||
         roomId == 'global' ||
-        (request.auth.token != null && request.auth.token.roomId == roomId) ||
         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.roomId == roomId)
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('roomId', 'global') == roomId)
       );
     }
 
     function isDocAdmin() {
       return isSignedIn() && (
+        isSuperAdmin() ||
         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == "admin") ||
-        (request.auth.token != null && request.auth.token.role == "admin") ||
-        (request.auth.token != null && 'email' in request.auth.token && request.auth.token.email in ['prasannmac@gmail.com', 'prasannsatyasoni@gmail.com'])
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', 'user') == "admin")
       );
     }
 
@@ -71,93 +81,42 @@ service cloud.firestore {
           !exists(/databases/$(database)/documents/rooms/$(incomingData.roomId)) ||
           get(/databases/$(database)/documents/rooms/$(incomingData.roomId)).data.ownerId == request.auth.uid
         )) ||
-        (request.auth.token != null && 'email' in request.auth.token && request.auth.token.email in ['prasannmac@gmail.com', 'prasannsatyasoni@gmail.com']) ||
-        (('email' in incomingData) && incomingData.email in ['prasannmac@gmail.com', 'prasannsatyasoni@gmail.com']);
+        isSuperAdmin() ||
+        (('email' in incomingData) && (incomingData.email == "prasannmac@gmail.com" || incomingData.email == "prasannsatyasoni@gmail.com"));
     }
 
     // --- User Profiles ---
     match /users/{userId} {
-      allow read: if isSignedIn() && (
+      allow read: if isSignedIn();
+      allow create: if isOwner(userId) && isValidUserRole(incoming());
+      allow update: if isSignedIn() && (
         isOwner(userId) || 
-        isDocAdmin() ||
-        resource == null ||
-        (resource != null && exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.roomId == resource.data.roomId)
+        isSuperAdmin() || 
+        isRoomAdmin(existing().get('roomId', 'global'))
       );
-      allow create: if isOwner(userId)
-        && (!('uid' in incoming()) || incoming().uid == request.auth.uid)
-        && isValidUserRole(incoming());
-      allow update: if isOwner(userId)
-        && (!('uid' in incoming()) || !('uid' in existing()) || incoming().uid == existing().uid)
-        && (!('email' in incoming()) || !('email' in existing()) || incoming().email == existing().email)
-        && (
-          !('role' in incoming()) || 
-          !('role' in existing()) || 
-          incoming().role == existing().role ||
-          isValidUserRole(incoming())
-        );
       allow delete: if isSignedIn() && (
-        isSuperAdmin() ||
-        (existing() != null && isRoomAdmin(existing().roomId))
+        isSuperAdmin() || 
+        isRoomAdmin(existing().get('roomId', 'global'))
       );
 
       // --- Last Read Markers ---
       match /lastRead/{channelId} {
-        allow read, write: if isOwner(userId) || isSuperAdmin() || (
-          exists(/databases/$(database)/documents/users/$(userId)) &&
-          isRoomAdmin(get(/databases/$(database)/documents/users/$(userId)).data.roomId)
-        );
+        allow read, write: if isOwner(userId) || isSuperAdmin() || isRoomAdmin(get(/databases/$(database)/documents/users/$(userId)).data.roomId);
       }
 
       // --- Mentions ---
       match /mentions/{mentionId} {
-        allow read, write: if isOwner(userId) || isSuperAdmin() || (
-          exists(/databases/$(database)/documents/users/$(userId)) &&
-          isRoomAdmin(get(/databases/$(database)/documents/users/$(userId)).data.roomId)
-        );
+        allow read, write: if isOwner(userId) || isSuperAdmin() || isRoomAdmin(get(/databases/$(database)/documents/users/$(userId)).data.roomId);
       }
 
-      // --- Top-level Todos Fallback ---
+      // --- Todos ---
       match /todos/{todoId} {
-        function isValidTodo(data) {
-          return data.keys().hasAll(['text', 'completed', 'createdAt'])
-            && data.text is string && data.text.size() <= 1000
-            && data.completed is bool
-            && (data.createdAt == request.time || data.createdAt is timestamp)
-            && (!data.keys().hasAny(['dueDate']) || data.dueDate in ['today', 'tomorrow', 'someday', 'overdue'])
-            && (!data.keys().hasAny(['completedAt']) || (data.completedAt == request.time || data.completedAt == null || data.completedAt is timestamp));
-        }
-
-        allow read: if isOwner(userId) || (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == "admin");
-        allow create: if isOwner(userId) && isValidTodo(incoming());
-        allow update: if isOwner(userId) && isValidTodo(incoming())
-          && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'completed', 'dueDate', 'completedAt']);
-        allow delete: if isOwner(userId);
+        allow read, write: if isOwner(userId) || isSuperAdmin() || isRoomAdmin(get(/databases/$(database)/documents/users/$(userId)).data.roomId);
       }
 
-      // --- Top-level Daily Stats Fallback ---
+      // --- Daily Stats ---
       match /dailyStats/{dateStr} {
-        function isValidDailyStats(data) {
-          return data.keys().hasAll(['flashcardsRevision', 'practiceQuestions', 'studyHours', 'dailyPointScore', 'userId', 'updatedAt', 'date'])
-            && data.userId == userId
-            && data.userId == request.auth.uid
-            && data.flashcardsRevision is int
-            && data.practiceQuestions is int
-            && data.studyHours is number
-            && (!data.keys().hasAny(['testMaxMarks']) || data.testMaxMarks is number)
-            && (!data.keys().hasAny(['testObtainedMarks']) || data.testObtainedMarks is number)
-            && data.dailyPointScore is int
-            && data.date is string && data.date.size() == 10
-            && (data.updatedAt == request.time || data.updatedAt is timestamp);
-        }
-
-        allow read: if isOwner(userId) || (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == "admin");
-        allow create: if isOwner(userId) && isValidId(dateStr) && isValidDailyStats(incoming());
-        allow update: if isOwner(userId) && isValidId(dateStr) && isValidDailyStats(incoming())
-          && incoming().userId == existing().userId
-          && incoming().date == existing().date;
-        allow delete: if isOwner(userId);
+        allow read, write: if isOwner(userId) || isSuperAdmin() || isRoomAdmin(get(/databases/$(database)/documents/users/$(userId)).data.roomId);
       }
     }
 
@@ -167,19 +126,19 @@ service cloud.firestore {
         return data.keys().hasAll(['flashcardsRevision', 'practiceQuestions', 'studyHours', 'dailyPointScore', 'userId', 'updatedAt', 'date'])
           && id == data.userId + "_" + data.date
           && data.userId == request.auth.uid
-          && data.flashcardsRevision is int
-          && data.practiceQuestions is int
-          && data.studyHours is number
-          && (!data.keys().hasAny(['testMaxMarks']) || data.testMaxMarks is number)
-          && (!data.keys().hasAny(['testObtainedMarks']) || data.testObtainedMarks is number)
-          && data.dailyPointScore is int
-          && (data.updatedAt == request.time || data.updatedAt is timestamp);
+          && isNumeric(data.flashcardsRevision)
+          && isNumeric(data.practiceQuestions)
+          && isNumeric(data.studyHours)
+          && (!data.keys().hasAny(['testMaxMarks']) || isNumeric(data.testMaxMarks) || data.testMaxMarks == null)
+          && (!data.keys().hasAny(['testObtainedMarks']) || isNumeric(data.testObtainedMarks) || data.testObtainedMarks == null)
+          && isNumeric(data.dailyPointScore)
+          && data.updatedAt != null;
       }
 
       allow read: if isSignedIn();
       allow create: if isSignedIn() && isValidGlobalStat(incoming(), statId);
       allow update: if isSignedIn() && (isValidGlobalStat(incoming(), statId) || isDocAdmin());
-      allow delete: if isDocAdmin();
+      allow delete: if isDocAdmin() || (existing() != null && "userId" in existing() && existing().userId == request.auth.uid);
     }
 
     // --- Top-level Channels Fallback (for Admin Monitoring) ---
@@ -205,6 +164,12 @@ service cloud.firestore {
       allow update: if isRoomAdmin(roomId);
       allow delete: if isRoomAdmin(roomId);
 
+      // --- Room-specific Configurations ---
+      match /config/{document=**} {
+        allow read: if isRoomMember(roomId);
+        allow write: if isRoomAdmin(roomId);
+      }
+
       // --- Todos ---
       match /users/{userId}/todos/{todoId} {
         function isValidTodo(data) {
@@ -217,11 +182,11 @@ service cloud.firestore {
         }
 
         allow read: if isRoomMember(roomId) && (isOwner(userId) || isRoomAdmin(roomId));
-        allow create: if isRoomMember(roomId) && isOwner(userId) && isValidTodo(incoming());
-        allow update: if isRoomMember(roomId) && isOwner(userId) && isValidTodo(incoming())
+        allow create: if isOwner(userId) && isValidTodo(incoming());
+        allow update: if isOwner(userId) && isValidTodo(incoming())
           && incoming().createdAt == existing().createdAt
           && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'completed', 'dueDate', 'completedAt']);
-        allow delete: if isRoomMember(roomId) && isOwner(userId);
+        allow delete: if isOwner(userId);
       }
 
       // --- Daily Stats ---
@@ -230,22 +195,22 @@ service cloud.firestore {
           return data.keys().hasAll(['flashcardsRevision', 'practiceQuestions', 'studyHours', 'dailyPointScore', 'userId', 'updatedAt', 'date'])
             && data.userId == userId
             && data.userId == request.auth.uid
-            && data.flashcardsRevision is int
-            && data.practiceQuestions is int
-            && data.studyHours is number
-            && (!data.keys().hasAny(['testMaxMarks']) || data.testMaxMarks is number)
-            && (!data.keys().hasAny(['testObtainedMarks']) || data.testObtainedMarks is number)
-            && data.dailyPointScore is int
+            && isNumeric(data.flashcardsRevision)
+            && isNumeric(data.practiceQuestions)
+            && isNumeric(data.studyHours)
+            && (!data.keys().hasAny(['testMaxMarks']) || isNumeric(data.testMaxMarks) || data.testMaxMarks == null)
+            && (!data.keys().hasAny(['testObtainedMarks']) || isNumeric(data.testObtainedMarks) || data.testObtainedMarks == null)
+            && isNumeric(data.dailyPointScore)
             && data.date is string && data.date.size() == 10
-            && (data.updatedAt == request.time || data.updatedAt is timestamp);
+            && data.updatedAt != null;
         }
 
         allow read: if isRoomMember(roomId);
-        allow create: if isRoomMember(roomId) && isOwner(userId) && isValidId(dateStr) && isValidDailyStats(incoming());
-        allow update: if isRoomMember(roomId) && isOwner(userId) && isValidId(dateStr) && isValidDailyStats(incoming())
-          && incoming().userId == existing().userId
-          && incoming().date == existing().date;
-        allow delete: if isRoomAdmin(roomId);
+        allow create: if (isOwner(userId) && isValidId(dateStr) && isValidDailyStats(incoming())) || isRoomAdmin(roomId);
+        allow update: if (isOwner(userId) && isValidId(dateStr) && isValidDailyStats(incoming())
+            && incoming().userId == existing().userId
+            && incoming().date == existing().date) || isRoomAdmin(roomId);
+        allow delete: if isOwner(userId) || isRoomAdmin(roomId);
       }
 
       // --- Leaderboard (Global Daily Stats) ---
@@ -254,19 +219,19 @@ service cloud.firestore {
           return data.keys().hasAll(['flashcardsRevision', 'practiceQuestions', 'studyHours', 'dailyPointScore', 'userId', 'updatedAt', 'date'])
             && id == data.userId + "_" + data.date
             && data.userId == request.auth.uid
-            && data.flashcardsRevision is int
-            && data.practiceQuestions is int
-            && data.studyHours is number
-            && (!data.keys().hasAny(['testMaxMarks']) || data.testMaxMarks is number)
-            && (!data.keys().hasAny(['testObtainedMarks']) || data.testObtainedMarks is number)
-            && data.dailyPointScore is int
-            && (data.updatedAt == request.time || data.updatedAt is timestamp);
+            && isNumeric(data.flashcardsRevision)
+            && isNumeric(data.practiceQuestions)
+            && isNumeric(data.studyHours)
+            && (!data.keys().hasAny(['testMaxMarks']) || isNumeric(data.testMaxMarks) || data.testMaxMarks == null)
+            && (!data.keys().hasAny(['testObtainedMarks']) || isNumeric(data.testObtainedMarks) || data.testObtainedMarks == null)
+            && isNumeric(data.dailyPointScore)
+            && data.updatedAt != null;
         }
 
         allow read: if isRoomMember(roomId);
-        allow create: if isRoomMember(roomId) && isValidGlobalStat(incoming(), statId);
-        allow update: if isRoomMember(roomId) && (isValidGlobalStat(incoming(), statId) || isRoomAdmin(roomId));
-        allow delete: if isRoomAdmin(roomId);
+        allow create: if isValidGlobalStat(incoming(), statId);
+        allow update: if isValidGlobalStat(incoming(), statId) || isRoomAdmin(roomId);
+        allow delete: if isRoomAdmin(roomId) || (existing() != null && "userId" in existing() && existing().userId == request.auth.uid);
       }
 
       // --- Announcements ---

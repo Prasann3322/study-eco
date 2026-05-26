@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { auth, db, handleFirebaseError, OperationType } from '../../lib/firebase';
 import { UserProfile } from '../../types';
 import { soundService } from '../../lib/audio';
-import { doc, onSnapshot, updateDoc, serverTimestamp, collection, addDoc, deleteDoc, query, orderBy } from 'firebase/firestore';
+import { doc, onSnapshot, updateDoc, serverTimestamp, collection, addDoc, deleteDoc, query, orderBy, getDocs } from 'firebase/firestore';
 import { uploadToImgBB } from '../../lib/upload-service';
 import { 
   X, 
@@ -31,7 +31,11 @@ import {
   Flame,
   Trophy,
   TrendingUp,
-  Save
+  Save,
+  MessageSquare,
+  Send,
+  Mail,
+  Info
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { signOut, updateProfile } from 'firebase/auth'; // Added updateProfile
@@ -95,9 +99,10 @@ export default function ProfilePage() {
   const [isEditingDisplayName, setIsEditingDisplayName] = useState(false);
   const [displayNameText, setDisplayNameText] = useState('');
   const [loading, setLoading] = useState(false);
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<'account' | 'profile' | 'safety' | 'appearance' | 'todos' | 'notifications'>('account');
+  const [activeTab, setActiveTab] = useState<'account' | 'profile' | 'safety' | 'appearance' | 'todos' | 'notifications' | 'contact'>('account');
   const [showEmail, setShowEmail] = useState(false);
   const [todos, setTodos] = useState<{ id: string, text: string, completed: boolean, createdAt: Timestamp, completedAt?: Timestamp, dueDate?: string }[]>([]);
   const [newTodoText, setNewTodoText] = useState('');
@@ -108,18 +113,27 @@ export default function ProfilePage() {
   const snackbarTimerRef = useRef<NodeJS.Timeout | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Daily Stats Tracker State
-  const [flashcardsRevision, setFlashcardsRevision] = useState<number | string>(0);
-  const [practiceQuestions, setPracticeQuestions] = useState<number | string>(0);
-  const [studyHours, setStudyHours] = useState<number | string>(0);
+  const [feedbackText, setFeedbackText] = useState('');
+  const [isSubmittingFeedback, setIsSubmittingFeedback] = useState(false);
+  const [feedbackSuccess, setFeedbackSuccess] = useState(false);
+
+  const [metrics, setMetrics] = useState<any[]>([]);
+  const [statsRecord, setStatsRecord] = useState<Record<string, any>>({});
   const [testMaxMarks, setTestMaxMarks] = useState<number | string>('');
   const [testObtainedMarks, setTestObtainedMarks] = useState<number | string>('');
   const [allDailyStats, setAllDailyStats] = useState<any[]>([]);
   const [isSavingStats, setIsSavingStats] = useState(false);
+  const [isBackgroundSaving, setIsBackgroundSaving] = useState(false);
   const [currentDayStr, setCurrentDayStr] = useState(format(new Date(), 'yyyy-MM-dd'));
   const [currentDate, setCurrentDate] = useState(new Date());
-  const [flashcardsStreaks, setFlashcardsStreaks] = useState({ current: 0, highest: 0 });
-  const [practiceStreaks, setPracticeStreaks] = useState({ current: 0, highest: 0 });
+
+  const DEFAULT_METRICS = [
+    { id: 'tasks', displayName: 'Todo Targets', type: 'boolean', weight: 40, displayFormat: 'consistency' },
+    { id: 'flashcardsRevision', displayName: 'Flashcards', type: 'number', weight: 20, standard: 70, elite: 150, displayFormat: 'heatmap' },
+    { id: 'practiceQuestions', displayName: 'Practice Qs', type: 'number', weight: 20, standard: 50, elite: 150, displayFormat: 'heatmap' },
+    { id: 'studyHours', displayName: 'Study Hours', type: 'number', weight: 20, standard: 7, elite: 13, displayFormat: 'weekly' }
+  ];
+  const [metricStreaks, setMetricStreaks] = useState<Record<string, { current: number, highest: number }>>({});
   const [selectedBarDate, setSelectedBarDate] = useState<string | null>(null);
 
   // Helper for Streak Logic
@@ -160,11 +174,21 @@ export default function ProfilePage() {
   };
 
   useEffect(() => {
-    const flashcardsDates = allDailyStats.filter(s => s.flashcardsRevision > 0).map(s => s.date);
-    const practiceDates = allDailyStats.filter(s => s.practiceQuestions > 0).map(s => s.date);
-    setFlashcardsStreaks(calculateStreak(flashcardsDates));
-    setPracticeStreaks(calculateStreak(practiceDates));
-  }, [allDailyStats]);
+    if (!metrics.length || !allDailyStats.length) return;
+
+    const newStreaks: Record<string, { current: number, highest: number }> = {};
+    metrics.forEach(m => {
+      const activeDates = allDailyStats
+        .filter(s => {
+          const val = s[m.id];
+          if (m.type === 'boolean') return val === true || val === 'true';
+          return Number(val) > 0;
+        })
+        .map(s => s.date);
+      newStreaks[m.id] = calculateStreak(activeDates);
+    });
+    setMetricStreaks(newStreaks);
+  }, [allDailyStats, metrics]);
 
   // Update currentDayStr and currentDate periodically to handle day transitions
   useEffect(() => {
@@ -223,10 +247,10 @@ export default function ProfilePage() {
   };
 
   // Task logic specifically for "Today's Record" (header area progress ring)
-  // Defines what counts as "Today's Record" - tasks explicitly assigned for "today"
+  // Defines what counts as "Today's Record" - tasks explicitly assigned for "today" or overdue
   const strictlyTodayTodos = activeTodos.filter(t => {
     const effective = getEffectiveDueDate(t);
-    return effective === 'today';
+    return effective === 'today' || effective === 'overdue';
   });
 
   // Auto-cleanup for old completed tasks (deleted from DB next day)
@@ -260,9 +284,7 @@ export default function ProfilePage() {
   const strictlyTodayTotal = strictlyTodayTodos.filter(t => t.completed || !t.completed).length; // Same as length
   
   const calculatePoints = (
-    flashcards: number | string = flashcardsRevision, 
-    qs: number | string = practiceQuestions, 
-    hrs: number | string = studyHours,
+    currentStats = statsRecord,
     tCompleted: number = strictlyTodayCompleted,
     tTotal: number = strictlyTodayTotal,
     tMaxMarks: number | string = testMaxMarks,
@@ -270,9 +292,6 @@ export default function ProfilePage() {
   ) => {
     const isSundayDate = currentDate.getDay() === 0;
 
-    const flashcardsCards = parseInt(flashcards.toString()) || 0;
-    const practiceQs = parseInt(qs.toString()) || 0;
-    const studyHrs = parseFloat(hrs.toString()) || 0;
     const maxM = parseFloat(tMaxMarks.toString()) || 0;
     const obtM = parseFloat(tObtainedMarks.toString()) || 0;
     
@@ -280,97 +299,86 @@ export default function ProfilePage() {
     const getDiminishedPoints = (val: number, standard: number, elite: number, baseWeight: number, maxWeight: number) => {
       if (val <= 0) return 0;
       if (val <= standard) return (val / standard) * baseWeight;
-      // After standard, progress is rewarded at a different rate
       const excess = val - standard;
       const range = elite - standard;
       const bonusWeight = maxWeight - baseWeight;
       const bonus = Math.min(excess / range, 1) * bonusWeight;
-      
-      // Post-elite tiny bonus (0.1x multiplier of the base rate for that category)
       const postEliteBonus = val > elite ? (val - elite) * (baseWeight / standard) * 0.1 : 0;
-      
       return baseWeight + bonus + postEliteBonus;
     };
 
     if (isSundayDate) {
-      // Sunday-only priority system logic:
-      // 1. Test Marks percentage: Max 40 points
-      // 2. Todos: Max 30 points
-      // 3. Flashcards: Max 15 points (base 7.5, max 15)
-      // 4. Practice Qs: Max 7.5 points (base 3.75, max 7.5)
-      // 5. Study Hours: Max 7.5 points (base 3.75, max 7.5)
       const testPercent = maxM > 0 ? (Math.min(obtM, maxM) / maxM) * 100 : 0;
       const testScore = (testPercent / 100) * 40;
-
-      const taskScore = tTotal > 0 ? (tCompleted / tTotal) * 30 : 0;
-
-      const s_flashcards = getDiminishedPoints(flashcardsCards, 70, 150, 7.5, 15);
-      const s_qs = getDiminishedPoints(practiceQs, 50, 150, 3.75, 7.5);
-      const s_hrs = getDiminishedPoints(studyHrs, 7, 13, 3.75, 7.5);
-
-      const total = Math.round(testScore + taskScore + s_flashcards + s_qs + s_hrs);
-      return {
-        total,
-        breakdown: {
-          test: Math.round(testScore),
-          tasks: Math.round(taskScore),
-          flashcards: Math.round(s_flashcards),
-          questions: Math.round(s_qs),
-          hours: Math.round(s_hrs)
-        }
-      };
-    } else {
-      // Rest of the days basic logic kept exactly as it is right now
-      const taskScore = tTotal > 0 ? (tCompleted / tTotal) * 40 : 0;
-
-      const s_flashcards = getDiminishedPoints(flashcardsCards, 70, 150, 15, 30);
-      const s_qs = getDiminishedPoints(practiceQs, 50, 150, 7.5, 15);
-      const s_hrs = getDiminishedPoints(studyHrs, 7, 13, 7.5, 15);
       
-      const total = Math.round(taskScore + s_flashcards + s_qs + s_hrs);
-      return {
-        total,
-        breakdown: {
-          test: 0,
-          tasks: Math.round(taskScore),
-          flashcards: Math.round(s_flashcards),
-          questions: Math.round(s_qs),
-          hours: Math.round(s_hrs)
-        }
+      const tasksMetric = metrics.find(m => m.id === 'tasks');
+      const tasksWeight = tasksMetric ? tasksMetric.weight / 2 : 30;
+      const taskScore = tTotal > 0 ? (tCompleted / tTotal) * tasksWeight : 0;
+
+      let customTotal = testScore + taskScore;
+      const customBreakdown: Record<string, number> = {
+        test: Math.round(testScore),
+        tasks: Math.round(taskScore)
       };
+
+      metrics.forEach(m => {
+        if (m.id === 'tasks') return;
+        const val = currentStats[m.id];
+        if (m.type === 'boolean') {
+          const score = (val === true || val === 'true') ? m.weight / 2 : 0;
+          customTotal += score;
+          customBreakdown[m.id] = score;
+        } else {
+          const numVal = parseFloat(val?.toString() || '0') || 0;
+          const score = getDiminishedPoints(numVal, m.standard || 50, m.elite || 150, m.weight / 4, m.weight / 2);
+          customTotal += score;
+          customBreakdown[m.id] = Math.round(score);
+        }
+      });
+
+      return { total: Math.round(customTotal), breakdown: customBreakdown };
+    } else {
+      const tasksMetric = metrics.find(m => m.id === 'tasks');
+      const tasksWeight = tasksMetric ? tasksMetric.weight : 40;
+      const taskScore = tTotal > 0 ? (tCompleted / tTotal) * tasksWeight : 0;
+      
+      let customTotal = taskScore;
+      const customBreakdown: Record<string, number> = {
+        tasks: Math.round(taskScore)
+      };
+
+      metrics.forEach(m => {
+        if (m.id === 'tasks') return;
+        const val = currentStats[m.id];
+        if (m.type === 'boolean') {
+          const score = (val === true || val === 'true') ? m.weight : 0;
+          customTotal += score;
+          customBreakdown[m.id] = score;
+        } else {
+          const numVal = parseFloat(val?.toString() || '0') || 0;
+          const score = getDiminishedPoints(numVal, m.standard || 50, m.elite || 150, m.weight / 2, m.weight);
+          customTotal += score;
+          customBreakdown[m.id] = Math.round(score);
+        }
+      });
+
+      return { total: Math.round(customTotal), breakdown: customBreakdown };
     }
   };
 
   const currentScore = calculatePoints();
 
   // Auto-sync TODO progress to DB
-  // This satisfies: "fetch the points from todo automatically... save button only for flashcards..."
   useEffect(() => {
     if (!user || isImpersonating) return;
 
+    // We only auto-sync when the primary completion metrics change
     const timer = setTimeout(() => {
-      // Find the record currently in the DB for today
-      const todayRecord = allDailyStats.find(s => s.date === currentDayStr);
-      
-      // We auto-sync using DB's current manual values + current task completion counts
-      // This ensures we update points for tasks without saving unconfirmed manual text inputs
-      const dbFlashcards = todayRecord?.flashcardsRevision || 0;
-      const dbQs = todayRecord?.practiceQuestions || 0;
-      const dbHrs = todayRecord?.studyHours || 0;
-      const dbTestMax = todayRecord?.testMaxMarks !== undefined ? todayRecord?.testMaxMarks : '';
-      const dbTestObtained = todayRecord?.testObtainedMarks !== undefined ? todayRecord?.testObtainedMarks : '';
-      
-      handleSaveStats(true, {
-        flashcards: dbFlashcards,
-        qs: dbQs,
-        hrs: dbHrs,
-        testMax: dbTestMax,
-        testObtained: dbTestObtained
-      });
-    }, 1000); // 1 second debounce
+      handleSaveStats(true); // silent = true
+    }, 1500); // 1.5 second debounce
 
     return () => clearTimeout(timer);
-  }, [strictlyTodayCompleted, strictlyTodayTotal, user, allDailyStats.length]);
+  }, [strictlyTodayCompleted, strictlyTodayTotal, user, testMaxMarks, testObtainedMarks]);
 
   const getPerformanceLevel = (score: number) => {
     if (score < 40) return { label: 'Novice', color: '#949BA4', next: 'Standard @ 70' };
@@ -476,23 +484,36 @@ export default function ProfilePage() {
       handleFirebaseError(error, OperationType.GET, `rooms/${roomId}/users/${user.uid}/todos`);
     });
 
-    const statsDocRef = doc(db, 'rooms', roomId, 'users', user.uid, 'dailyStats', currentDayStr);
-    getDoc(statsDocRef).then((snap) => {
+    const metricsDocRef = doc(db, 'rooms', roomId, 'config', 'metrics');
+    const unsubMetrics = onSnapshot(metricsDocRef, (snap) => {
       if (snap.exists()) {
         const data = snap.data();
-        setFlashcardsRevision(data.flashcardsRevision || 0);
-        setPracticeQuestions(data.practiceQuestions || 0);
-        setStudyHours(data.studyHours || 0);
+        if (data && Array.isArray(data.metrics)) {
+          setMetrics(data.metrics);
+        } else {
+          setMetrics(DEFAULT_METRICS);
+        }
+      } else {
+        setMetrics(DEFAULT_METRICS);
+      }
+    }, () => {
+      setMetrics(DEFAULT_METRICS);
+    });
+
+    const statsDocRef = doc(db, 'rooms', roomId, 'users', user.uid, 'dailyStats', currentDayStr);
+    const unsubTodayStats = onSnapshot(statsDocRef, (snap) => {
+      if (snap.exists()) {
+        const data = snap.data();
+        setStatsRecord(data);
         setTestMaxMarks(data.testMaxMarks !== undefined ? data.testMaxMarks : '');
         setTestObtainedMarks(data.testObtainedMarks !== undefined ? data.testObtainedMarks : '');
       } else {
-        // Reset for new day
-        setFlashcardsRevision(0);
-        setPracticeQuestions(0);
-        setStudyHours(0);
+        setStatsRecord({});
         setTestMaxMarks('');
         setTestObtainedMarks('');
       }
+    }, (err) => {
+      console.warn('[ProfilePage] Error subscribing to todayDailyStats:', err);
     });
 
     // Fetch All Daily Stats for Heatmap
@@ -511,6 +532,8 @@ export default function ProfilePage() {
       unsubscribe();
       unsubscribeTodos();
       unsubscribeAllStats();
+      unsubMetrics();
+      unsubTodayStats();
     };
   }, [user, navigate, currentDayStr, roomId]);
 
@@ -734,37 +757,37 @@ export default function ProfilePage() {
 
   const handleSaveStats = async (
     silent = false, 
-    customValues?: { 
-      flashcards: number | string, 
-      qs: number | string, 
-      hrs: number | string,
-      testMax?: number | string,
-      testObtained?: number | string
-    }
+    customStats = statsRecord,
+    customTestMax = testMaxMarks,
+    customTestObtained = testObtainedMarks
   ) => {
     if (!user || isImpersonating) return;
     if (!silent) setIsSavingStats(true);
+    else setIsBackgroundSaving(true);
     setError(null);
 
-    const flashcards = customValues ? customValues.flashcards : flashcardsRevision;
-    const qs = customValues ? customValues.qs : practiceQuestions;
-    const hrs = customValues ? customValues.hrs : studyHours;
-    const tMax = customValues ? (customValues.testMax !== undefined ? customValues.testMax : testMaxMarks) : testMaxMarks;
-    const tObt = customValues ? (customValues.testObtained !== undefined ? customValues.testObtained : testObtainedMarks) : testObtainedMarks;
-
-    const scoreData = calculatePoints(flashcards, qs, hrs, strictlyTodayCompleted, strictlyTodayTotal, tMax, tObt);
+    const scoreData = calculatePoints(customStats, strictlyTodayCompleted, strictlyTodayTotal, customTestMax, customTestObtained);
     const isSundayDate = currentDate.getDay() === 0;
 
+    const flashcardsVal = parseInt(customStats.flashcardsRevision?.toString() || '0') || 0;
+    const practiceVal = parseInt(customStats.practiceQuestions?.toString() || '0') || 0;
+    const studyVal = parseFloat(customStats.studyHours?.toString() || '0') || 0;
+
     const statsData = {
-      flashcardsRevision: Math.max(0, parseInt(flashcards.toString()) || 0),
-      practiceQuestions: Math.max(0, parseInt(qs.toString()) || 0),
-      studyHours: Math.max(0, parseFloat(hrs.toString()) || 0),
-      ...(isSundayDate && {
-        testMaxMarks: Math.max(0, parseFloat(tMax.toString()) || 0),
-        testObtainedMarks: Math.max(0, parseFloat(tObt.toString()) || 0),
+      ...customStats,
+      flashcardsRevision: flashcardsVal,
+      practiceQuestions: practiceVal,
+      studyHours: studyVal,
+      ...(isSundayDate && customTestMax !== undefined && customTestMax !== null && customTestMax !== '' && {
+        testMaxMarks: Math.max(0, parseFloat(customTestMax.toString()) || 0),
+      }),
+      ...(isSundayDate && customTestObtained !== undefined && customTestObtained !== null && customTestObtained !== '' && {
+        testObtainedMarks: Math.max(0, parseFloat(customTestObtained.toString()) || 0),
       }),
       dailyPointScore: scoreData.total,
       scoreBreakdown: scoreData.breakdown,
+      tasksCompleted: strictlyTodayCompleted,
+      tasksTotal: strictlyTodayTotal,
       updatedAt: serverTimestamp(),
       date: currentDayStr,
       userDisplayName: profile?.displayName || user.displayName || 'Unknown User',
@@ -785,14 +808,22 @@ export default function ProfilePage() {
       try {
         await setDoc(doc(db, path), statsData);
       } catch (err) {
-        handleFirebaseError(err, OperationType.WRITE, path);
+        if (!silent) {
+          handleFirebaseError(err, OperationType.WRITE, path);
+        } else {
+          console.warn(`[STATS] Silent save error for ${path}:`, err);
+        }
       }
       
       console.log(`[STATS] ${silent ? 'Auto-syncing' : 'Syncing'} global record to: ${globalPath}`);
       try {
         await setDoc(doc(db, globalPath), statsData);
       } catch (err) {
-        handleFirebaseError(err, OperationType.WRITE, globalPath);
+        if (!silent) {
+          handleFirebaseError(err, OperationType.WRITE, globalPath);
+        } else {
+          console.warn(`[STATS] Silent save error for ${globalPath}:`, err);
+        }
       }
       
       // Success feedback
@@ -809,13 +840,12 @@ export default function ProfilePage() {
 
     } catch (err: any) {
       console.error("[STATS_SAVE_ERROR]", err);
-      // If we got here, it might be a non-Firebase error or one already handled if I didn't rethrow
-      // but handleFirebaseError RETHROWS.
       if (!silent) {
         setError("Failed to save record. Check connection or permissions.");
       }
     } finally {
-      if (!silent) setIsSavingStats(false);
+      setIsSavingStats(false);
+      setIsBackgroundSaving(false);
     }
   };
 
@@ -825,6 +855,73 @@ export default function ProfilePage() {
       navigate('/login');
     } catch (error) {
       console.error('Logout error:', error);
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    if (isImpersonating) {
+      alert("You are currently impersonating this user. You cannot delete their authentication account directly from here. Please use the Admin Panel to manage users instead.");
+      return;
+    }
+
+    if (!authUser) return;
+
+    const confirmFirst = window.confirm(
+      "Are you absolutely sure you want to permanently delete your account and all associated study data? This action is IRREVERSIBLE."
+    );
+    if (!confirmFirst) return;
+
+    const confirmSecond = window.confirm(
+      "FINAL CONFIRMATION:\nAll your daily progress stats, targets, milestones, and configuration details will be lost forever. Press OK to permanently destroy your account."
+    );
+    if (!confirmSecond) return;
+
+    setIsDeletingAccount(true);
+    try {
+      // 1. Delete todos for this user in their room
+      if (roomId) {
+        try {
+          const todosSnap = await getDocs(collection(db, 'rooms', roomId, 'users', authUser.uid, 'todos'));
+          const deletePromises = todosSnap.docs.map(doc => deleteDoc(doc.ref));
+          await Promise.all(deletePromises);
+        } catch (err) {
+          console.error("Failed to delete todos records:", err);
+        }
+
+        // 2. Delete dailyStats for this user
+        try {
+          const statsSnap = await getDocs(collection(db, 'rooms', roomId, 'users', authUser.uid, 'dailyStats'));
+          const deletePromises = statsSnap.docs.map(doc => deleteDoc(doc.ref));
+          await Promise.all(deletePromises);
+        } catch (err) {
+          console.error("Failed to delete daily stats records:", err);
+        }
+      }
+
+      // 3. Delete user document from 'users' collection
+      try {
+        await deleteDoc(doc(db, 'users', authUser.uid));
+      } catch (err) {
+        console.error("Failed to delete user profile Firestore doc:", err);
+      }
+
+      // 4. Delete Auth User
+      await authUser.delete();
+
+      // Successful deletion! Notify and navigate
+      alert("Successfully deleted your account. Returning to login screen.");
+      navigate('/login');
+    } catch (err: any) {
+      console.error("Delete account failed:", err);
+      if (err.code === 'auth/requires-recent-login') {
+        alert(
+          "SECURITY REQUIREMENT:\nFor security reasons, you must have logged in recently to satisfy the deletion verification. Please log out, log back in with your credentials, and try again."
+        );
+      } else {
+        alert("An error occurred while deleting your account: " + err.message);
+      }
+    } finally {
+      setIsDeletingAccount(false);
     }
   };
 
@@ -843,6 +940,29 @@ export default function ProfilePage() {
     if (isToday(date)) return 'Today';
     if (isYesterday(date)) return 'Yesterday';
     return formatDistanceToNow(date, { addSuffix: true });
+  };
+
+  const handleSendFeedback = async () => {
+    if (!feedbackText.trim() || !user || isImpersonating) return;
+    setIsSubmittingFeedback(true);
+    try {
+      await addDoc(collection(db, 'feedbacks'), {
+        userId: user.uid,
+        userEmail: user.email,
+        displayName: profile?.displayName || user.displayName || 'Anonymous',
+        message: feedbackText,
+        createdAt: serverTimestamp(),
+        status: 'new'
+      });
+      setFeedbackText('');
+      setFeedbackSuccess(true);
+      setTimeout(() => setFeedbackSuccess(false), 3000);
+    } catch (err: any) {
+      handleFirebaseError(err, OperationType.WRITE, 'feedbacks');
+      setError("Failed to send feedback. Please check your connection.");
+    } finally {
+      setIsSubmittingFeedback(false);
+    }
   };
 
   const SidebarItem = ({ id, icon: Icon, label }: { id: typeof activeTab, icon: any, label: string }) => (
@@ -900,6 +1020,12 @@ export default function ProfilePage() {
           </nav>
         </div>
 
+        <div className="mb-8">
+          <nav className="space-y-0.5">
+            <SidebarItem id="contact" icon={Mail} label="Contact Us" />
+          </nav>
+        </div>
+
         <div className="mt-auto pb-4">
           <div className="h-[1px] bg-white/5 mb-4" />
           <button 
@@ -937,6 +1063,7 @@ export default function ProfilePage() {
               {activeTab === 'safety' && 'Privacy & Safety'}
               {activeTab === 'appearance' && 'Appearance'}
               {activeTab === 'notifications' && 'Notifications'}
+              {activeTab === 'contact' && 'Contact Us'}
             </h2>
           </div>
           {error && (
@@ -1149,8 +1276,12 @@ export default function ProfilePage() {
                 <div className="space-y-4 pt-10">
                   <h2 className="text-[var(--header-primary)] font-bold text-lg">Account Removal</h2>
                   <div className="flex items-center gap-4">
-                    <button className="bg-[#DA373C] hover:bg-[#A1282D] text-white px-4 py-2 rounded text-sm font-medium transition-colors">
-                      Delete Account
+                    <button 
+                      onClick={handleDeleteAccount}
+                      disabled={isDeletingAccount}
+                      className="bg-[#DA373C] hover:bg-[#A1282D] text-white px-4 py-2 rounded text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {isDeletingAccount ? "Deleting Account..." : "Delete Account"}
                     </button>
                   </div>
                 </div>
@@ -1171,7 +1302,7 @@ export default function ProfilePage() {
                         <p className="text-[10px] font-bold text-[var(--text-muted)] uppercase tracking-[0.2em]">{format(currentDate, 'EEEE, MMMM do')}</p>
                       </div>
                       {strictlyTodayTotal > 0 && (
-                        <div className="flex items-center gap-3 bg-[var(--bg-secondary)] backdrop-blur-md pl-1.5 pr-5 py-2 rounded-2xl border border-[var(--border-subtle)] shadow-[0_8px_30px_rgb(0,0,0,0.12)] group hover:border-[#5865F2]/40 hover:shadow-[#5865F2]/5 transition-all cursor-default">
+                        <div className="flex items-center gap-3 bg-[var(--bg-secondary)] backdrop-blur-md pl-1.5 pr-5 py-2 rounded-2xl border border-[var(--border-subtle)] shadow-[0_8px_30px_rgb(0,0,0,0.12)] group hover:border-[#5865F2]/40 transition-all cursor-default">
                           <div className="relative">
                             <CircularProgress percentage={Math.round(strictlyTodayProgress)} sizePoint={44} strokeWidth={4} />
                             {strictlyTodayProgress === 100 && (
@@ -1195,7 +1326,7 @@ export default function ProfilePage() {
                       )}
                     </div>
                     <motion.p 
-                      key={strictlyTodayProgress}
+                      key={getTodayFeedback()}
                       initial={{ opacity: 0, x: -5 }}
                       animate={{ opacity: 1, x: 0 }}
                       className="text-[var(--text-muted)] text-sm font-medium italic"
@@ -1281,7 +1412,7 @@ export default function ProfilePage() {
                             <p className={`text-sm md:text-[15px] transition-all leading-tight break-words ${todo.completed ? 'text-[var(--text-muted)] line-through' : 'text-[var(--text-normal)]'}`}>
                               {todo.text}
                             </p>
-                            <div className="flex flex-wrap items-center gap-2 md:gap-3 mt-1.5 focus-within:">
+                            <div className="flex flex-wrap items-center gap-2 md:gap-3 mt-1.5 focus-within:opacity-100">
                               <div className="flex items-center gap-1 text-[var(--text-muted)]">
                                 <Clock className="w-2.5 h-2.5 md:w-3 md:h-3" />
                                 <span className="text-[9px] md:text-[10px] font-medium uppercase tracking-tight">
@@ -1410,10 +1541,13 @@ export default function ProfilePage() {
                       
                       <div className="grid grid-cols-4 gap-2 md:gap-4">
                         {[
-                          { label: 'Tasks', score: currentScore.breakdown.tasks, max: 40, color: '#FFFFFF' },
-                          { label: 'Flashcards', score: currentScore.breakdown.flashcards, max: 30, color: '#FFFFFF' },
-                          { label: 'Practice', score: currentScore.breakdown.questions, max: 15, color: '#FFFFFF' },
-                          { label: 'Hours', score: currentScore.breakdown.hours, max: 15, color: '#FFFFFF' }
+                          { label: 'Tasks', score: currentScore.breakdown.tasks, max: currentDate.getDay() === 0 ? 30 : 40, color: '#FFFFFF' },
+                          ...metrics.filter(m => m.id !== 'tasks').map(m => ({
+                            label: m.displayName,
+                            score: currentScore.breakdown[m.id] || 0,
+                            max: currentDate.getDay() === 0 ? Math.round(m.weight / 2) : m.weight,
+                            color: '#FFFFFF'
+                          }))
                         ].map((item) => (
                           <div key={item.label} className="bg-white/10 rounded-2xl p-2 md:p-3 border border-white/5 backdrop-blur-sm">
                              <div className="flex flex-col">
@@ -1421,11 +1555,11 @@ export default function ProfilePage() {
                                <div className="h-1 w-full bg-black/20 rounded-full mt-2 overflow-hidden">
                                  <motion.div 
                                    initial={{ width: 0 }}
-                                   animate={{ width: `${(item.score / item.max) * 100}%` }}
+                                   animate={{ width: `${item.max > 0 ? (item.score / item.max) * 100 : 0}%` }}
                                    className="h-full bg-white"
                                  />
                                </div>
-                               <span className="text-[7px] font-black uppercase tracking-widest text-white/40 mt-1.5">{item.label}</span>
+                               <span className="text-[7px] font-black uppercase tracking-widest text-white/40 mt-1.5 truncate">{item.label}</span>
                              </div>
                           </div>
                         ))}
@@ -1472,10 +1606,13 @@ export default function ProfilePage() {
                             <input 
                               type="number" 
                               min="1"
-                              value={testMaxMarks}
-                              onChange={(e) => setTestMaxMarks(e.target.value)}
+                              value={testMaxMarks !== undefined && testMaxMarks !== 0 && testMaxMarks !== '0' ? testMaxMarks : ''}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setTestMaxMarks(val === '' ? '' : Number(val));
+                              }}
                               placeholder="e.g. 100"
-                              className="w-full bg-[var(--bg-primary)] text-[var(--text-normal)] p-3 rounded-xl border border-[var(--border-subtle)] focus:border-[#5865F2] outline-none text-center font-black text-sm transition-all hover:border-[var(--text-muted)]/30"
+                              className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] p-3 rounded-xl border border-[var(--border-subtle)] focus:border-[#5865F2] outline-none text-center font-black text-sm transition-all hover:border-[var(--text-muted)]/30"
                             />
                           </div>
                           <div className="flex-1 min-w-[90px] space-y-1.5">
@@ -1483,45 +1620,54 @@ export default function ProfilePage() {
                             <input 
                               type="number" 
                               min="0"
-                              value={testObtainedMarks}
-                              onChange={(e) => setTestObtainedMarks(e.target.value)}
+                              value={testObtainedMarks !== undefined && testObtainedMarks !== 0 && testObtainedMarks !== '0' ? testObtainedMarks : ''}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setTestObtainedMarks(val === '' ? '' : Number(val));
+                              }}
                               placeholder="e.g. 85"
-                              className="w-full bg-[var(--bg-primary)] text-[var(--text-normal)] p-3 rounded-xl border border-[var(--border-subtle)] focus:border-[#5865F2] outline-none text-center font-black text-sm transition-all hover:border-[var(--text-muted)]/30"
+                              className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] p-3 rounded-xl border border-[var(--border-subtle)] focus:border-[#5865F2] outline-none text-center font-black text-sm transition-all hover:border-[var(--text-muted)]/30"
                             />
                           </div>
                         </div>
                       )}
-                      <div className="flex-1 min-w-[80px] space-y-1.5">
-                        <label className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest ml-1">Flashcards</label>
-                        <input 
-                          type="number" 
-                          min="0"
-                          value={flashcardsRevision}
-                          onChange={(e) => setFlashcardsRevision(e.target.value)}
-                          className="w-full bg-[var(--bg-primary)] text-[var(--text-normal)] p-3 rounded-xl border border-[var(--border-subtle)] focus:border-[#5865F2] outline-none text-center font-black text-sm transition-all hover:border-[var(--text-muted)]/30"
-                        />
-                      </div>
-                      <div className="flex-1 min-w-[80px] space-y-1.5">
-                        <label className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest ml-1">Questions</label>
-                        <input 
-                          type="number" 
-                          min="0"
-                          value={practiceQuestions}
-                          onChange={(e) => setPracticeQuestions(e.target.value)}
-                          className="w-full bg-[var(--bg-primary)] text-[var(--text-normal)] p-3 rounded-xl border border-[var(--border-subtle)] focus:border-[#5865F2] outline-none text-center font-black text-sm transition-all hover:border-[var(--text-muted)]/30"
-                        />
-                      </div>
-                      <div className="flex-1 min-w-[80px] space-y-1.5">
-                        <label className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest ml-1">Study Hours</label>
-                        <input 
-                          type="number" 
-                          min="0"
-                          step="0.5"
-                          value={studyHours}
-                          onChange={(e) => setStudyHours(e.target.value)}
-                          className="w-full bg-[var(--bg-primary)] text-[var(--text-normal)] p-3 rounded-xl border border-[var(--border-subtle)] focus:border-[#5865F2] outline-none text-center font-black text-sm transition-all hover:border-[var(--text-muted)]/30"
-                        />
-                      </div>
+                      {metrics.filter(m => m.id !== 'tasks').map((m) => {
+                        const val = statsRecord[m.id];
+                        return (
+                          <div key={m.id} className="flex-1 min-w-[80px] space-y-1.5">
+                            <label className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest ml-1 truncate block">{m.displayName}</label>
+                            {m.type === 'boolean' ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const isTrue = val === true || val === 'true';
+                                  setStatsRecord({ ...statsRecord, [m.id]: !isTrue });
+                                }}
+                                className={`w-full py-2.5 px-3 rounded-xl font-bold uppercase text-[9px] tracking-wider transition-all flex items-center justify-center gap-2 border ${
+                                  val === true || val === 'true'
+                                    ? 'bg-[#23A559]/20 text-[#23A559] border-[#23A559]/30'
+                                    : 'bg-[var(--bg-primary)] text-[var(--text-muted)] border-[var(--border-subtle)]'
+                                }`}
+                              >
+                                {val === true || val === 'true' ? <CheckCircle2 className="w-3 h-3" /> : <Circle className="w-3 h-3" />}
+                                {val === true || val === 'true' ? 'Done' : 'Pending'}
+                              </button>
+                            ) : (
+                              <input 
+                                type="number" 
+                                min="0"
+                                step={m.id === 'studyHours' ? '0.5' : '1'}
+                                value={val !== undefined && val !== 0 && val !== '0' ? val : ''}
+                                onChange={(e) => {
+                                  const valInput = e.target.value;
+                                  setStatsRecord({ ...statsRecord, [m.id]: valInput === '' ? 0 : Number(valInput) });
+                                }}
+                                className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] p-3 rounded-xl border border-[var(--border-subtle)] focus:border-[#5865F2] outline-none text-center font-black text-sm transition-all hover:border-[var(--text-muted)]/30"
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
                       <div className="w-full md:w-auto">
                         <motion.button 
                           whileHover={!isImpersonating ? { scale: 1.02, translateY: -1 } : {}}
@@ -1544,216 +1690,300 @@ export default function ProfilePage() {
                     </div>
                   </div>
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 lg:gap-12 pt-4">
-                    <div className="space-y-4">
-                      <h4 className="text-[11px] font-black text-[var(--text-muted)] uppercase tracking-widest flex items-center gap-2 px-1">
-                        <div className="w-1.5 h-1.5 rounded-full bg-[#23A559]" />
-                        Flashcard Mastery Map
-                      </h4>
-                      <div className="bg-[var(--bg-tertiary)] p-6 rounded-2xl border border-[var(--border-subtle)] heatmap-compact flex flex-col items-center shadow-2xl">
-                        <CalendarHeatmap
-                          startDate={subDays(new Date(), 80)}
-                          endDate={new Date()}
-                          values={allDailyStats.map(s => ({ date: s.date, count: s.flashcardsRevision }))}
-                          classForValue={(value) => {
-                            if (!value || value.count === 0) return 'color-empty';
-                            if (value.count < 50) return 'color-scale-1';
-                            if (value.count < 100) return 'color-scale-2';
-                            if (value.count < 200) return 'color-scale-3';
-                            return 'color-scale-4';
-                          }}
-                          tooltipDataAttrs={(value: any) => ({
-                            'data-tooltip-id': 'flashcards-tooltip',
-                            'data-tooltip-content': value.date ? `${value.date}: ${value.count} flashcards` : 'No flashcards revised',
-                          })}
-                        />
-                        <Tooltip id="flashcards-tooltip" />
-                        
-                        <div className="w-full flex items-center justify-center gap-10 mt-6 pt-5 border-t border-white/[0.03]">
-                          <div className="flex items-center gap-3 group/streak">
-                            <div className="p-2 bg-[#D97706]/10 rounded-lg group-hover/streak:bg-[#D97706]/20 transition-colors">
-                              <Flame className={`w-4 h-4 ${flashcardsStreaks.current > 0 ? 'text-[#D97706]' : 'text-[var(--text-muted)] opacity-30'}`} />
-                            </div>
-                            <div className="flex flex-col">
-                              <span className="text-sm font-black text-[var(--header-primary)] leading-none tracking-tight">{flashcardsStreaks.current}d</span>
-                              <span className="text-[8px] font-bold text-[var(--text-muted)] uppercase tracking-widest mt-1 opacity-60">Current Streak</span>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-3 group/best">
-                            <div className="p-2 bg-[#5865F2]/10 rounded-lg group-hover/best:bg-[#5865F2]/20 transition-colors">
-                              <Trophy className={`w-4 h-4 ${flashcardsStreaks.highest > 0 ? 'text-[#5865F2]' : 'text-[var(--text-muted)] opacity-30'}`} />
-                            </div>
-                            <div className="flex flex-col">
-                              <span className="text-sm font-black text-[var(--header-primary)] leading-none tracking-tight">{flashcardsStreaks.highest}d</span>
-                              <span className="text-[8px] font-bold text-[var(--text-muted)] uppercase tracking-widest mt-1 opacity-60">Personal Best</span>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="space-y-4">
-                      <h4 className="text-[11px] font-black text-[var(--text-muted)] uppercase tracking-widest flex items-center gap-2 px-1">
-                        <div className="w-1.5 h-1.5 rounded-full bg-[#5865F2]" />
-                        Question Analytics
-                      </h4>
-                      <div className="bg-[var(--bg-tertiary)] p-6 rounded-2xl border border-[var(--border-subtle)] heatmap-compact flex flex-col items-center shadow-2xl">
-                        <CalendarHeatmap
-                          startDate={subDays(new Date(), 80)}
-                          endDate={new Date()}
-                          values={allDailyStats.map(s => ({ date: s.date, count: s.practiceQuestions }))}
-                          classForValue={(value) => {
-                            if (!value || value.count === 0) return 'color-empty';
-                            if (value.count < 10) return 'color-scale-1';
-                            if (value.count < 25) return 'color-scale-2';
-                            if (value.count < 50) return 'color-scale-3';
-                            return 'color-scale-4';
-                          }}
-                          tooltipDataAttrs={(value: any) => ({
-                            'data-tooltip-id': 'practice-tooltip',
-                            'data-tooltip-content': value.date ? `${value.date}: ${value.count} questions` : 'No questions solved',
-                          })}
-                        />
-                        <Tooltip id="practice-tooltip" />
-
-                        <div className="w-full flex items-center justify-center gap-10 mt-6 pt-5 border-t border-white/[0.03]">
-                          <div className="flex items-center gap-3 group/streak-qs">
-                            <div className="p-2 bg-[#D97706]/10 rounded-lg group-hover/streak-qs:bg-[#D97706]/20 transition-colors">
-                              <Flame className={`w-4 h-4 ${practiceStreaks.current > 0 ? 'text-[#D97706]' : 'text-[var(--text-muted)] opacity-30'}`} />
-                            </div>
-                            <div className="flex flex-col">
-                              <span className="text-sm font-black text-[var(--header-primary)] leading-none tracking-tight">{practiceStreaks.current}d</span>
-                              <span className="text-[8px] font-bold text-[var(--text-muted)] uppercase tracking-widest mt-1 opacity-60">Current Streak</span>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-3 group/best-qs">
-                            <div className="p-2 bg-[#5865F2]/10 rounded-lg group-hover/best-qs:bg-[#5865F2]/20 transition-colors">
-                              <Trophy className={`w-4 h-4 ${practiceStreaks.highest > 0 ? 'text-[#5865F2]' : 'text-[var(--text-muted)] opacity-30'}`} />
-                            </div>
-                            <div className="flex flex-col">
-                              <span className="text-sm font-black text-[var(--header-primary)] leading-none tracking-tight">{practiceStreaks.highest}d</span>
-                              <span className="text-[8px] font-bold text-[var(--text-muted)] uppercase tracking-widest mt-1 opacity-60">Personal Best</span>
+                    {metrics.filter(m => m.displayFormat === 'heatmap').map((m, idx) => {
+                      const streaks = metricStreaks[m.id] || { current: 0, highest: 0 };
+                      const color = idx % 2 === 0 ? '#23A559' : '#5865F2';
+                      const tooltipId = `metric-tooltip-${m.id}`;
+                      
+                      return (
+                        <div key={m.id} className="space-y-4">
+                          <h4 className="text-[11px] font-black text-[var(--text-muted)] uppercase tracking-widest flex items-center gap-2 px-1">
+                            <div className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: color }} />
+                            {m.displayName} Mastery Map
+                          </h4>
+                          <div className="bg-[var(--bg-tertiary)] p-6 rounded-2xl border border-[var(--border-subtle)] heatmap-compact flex flex-col items-center shadow-2xl">
+                            <CalendarHeatmap
+                              startDate={subDays(new Date(), 80)}
+                              endDate={new Date()}
+                              values={allDailyStats.map(s => ({ date: s.date, count: s[m.id] || 0 }))}
+                              classForValue={(value) => {
+                                if (!value || value.count === 0) return 'color-empty';
+                                if (m.type === 'boolean') return 'color-scale-4';
+                                if (value.count < (m.standard / 2)) return 'color-scale-1';
+                                if (value.count < m.standard) return 'color-scale-2';
+                                if (value.count < m.elite) return 'color-scale-3';
+                                return 'color-scale-4';
+                              }}
+                              tooltipDataAttrs={(value: any) => ({
+                                'data-tooltip-id': tooltipId,
+                                'data-tooltip-content': value.date ? `${value.date}: ${value.count} ${m.displayName.toLowerCase()}` : `No ${m.displayName.toLowerCase()} recorded`,
+                              })}
+                            />
+                            <Tooltip id={tooltipId} />
+                            
+                            <div className="w-full flex items-center justify-center gap-10 mt-6 pt-5 border-t border-white/[0.03]">
+                              <div className="flex items-center gap-3 group/streak">
+                                <div className="p-2 bg-[#D97706]/10 rounded-lg group-hover/streak:bg-[#D97706]/20 transition-colors">
+                                  <Flame className={`w-4 h-4 ${streaks.current > 0 ? 'text-[#D97706]' : 'text-[var(--text-muted)] opacity-30'}`} />
+                                </div>
+                                <div className="flex flex-col">
+                                  <span className="text-sm font-black text-[var(--header-primary)] leading-none tracking-tight">{streaks.current}d</span>
+                                  <span className="text-[8px] font-bold text-[var(--text-muted)] uppercase tracking-widest mt-1 opacity-60">Current Streak</span>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-3 group/best">
+                                <div className="p-2 bg-[#5865F2]/10 rounded-lg group-hover/best:bg-[#5865F2]/20 transition-colors">
+                                  <Trophy className={`w-4 h-4 ${streaks.highest > 0 ? 'text-[#5865F2]' : 'text-[var(--text-muted)] opacity-30'}`} />
+                                </div>
+                                <div className="flex flex-col">
+                                  <span className="text-sm font-black text-[var(--header-primary)] leading-none tracking-tight">{streaks.highest}d</span>
+                                  <span className="text-[8px] font-bold text-[var(--text-muted)] uppercase tracking-widest mt-1 opacity-60">Personal Best</span>
+                                </div>
+                              </div>
                             </div>
                           </div>
                         </div>
-                      </div>
-                    </div>
+                      );
+                    })}
                   </div>
 
-                  {/* Study Time Visualization (Digital Wellbeing Style) */}
-                  <div className="pt-8 border-t border-white/5 space-y-6">
-                    <div className="text-center space-y-1">
-                      <h2 className="text-4xl font-black text-[var(--header-primary)] tracking-tight">
-                        {formatStudyTime(Number(studyHours))}
-                      </h2>
-                      <p className="text-[var(--text-muted)] text-[12px] font-black uppercase tracking-widest opacity-60">Today</p>
-                    </div>
-
-                    <div className="bg-[var(--bg-floating)] p-8 rounded-[2.5rem] border border-[var(--border-subtle)] relative overflow-hidden group hover:border-[var(--text-muted)]/20 transition-all shadow-xl">
-                      <div className="absolute top-0 right-0 w-64 h-64 bg-[#5865F2]/5 rounded-full -mr-32 -mt-32 blur-3xl opacity-0 group-hover:opacity-100 transition-opacity" />
-                      
-                      <div className="relative h-48 flex items-end justify-between px-2">
-                        {/* Grid Lines */}
-                        <div className="absolute inset-0 flex flex-col justify-between pointer-events-none pb-8 pr-2">
-                          {[9, 6, 3, 0].map((hour) => (
-                            <div key={hour} className="relative flex items-center">
-                              <div className="flex-1 h-[1px] bg-[var(--border-subtle)]" />
-                              <span className="text-[9px] font-black text-[var(--text-muted)] opacity-60 ml-4">{hour}h</span>
-                            </div>
-                          ))}
+                  {/* Consistency Checkpoints (e.g. Boolean Habits) */}
+                  {metrics.filter(m => m.displayFormat === 'consistency' || m.type === 'boolean').length > 0 && (
+                    <div className="pt-8 border-t border-white/5 space-y-6">
+                      <div className="flex items-center justify-between px-1">
+                        <h4 className="text-[11px] font-black text-[var(--text-muted)] uppercase tracking-[0.2em] flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-[#23A559]" />
+                          Consistency Checkpoints
+                        </h4>
+                        <div className="flex items-center gap-2">
+                          <div className="w-3 h-3 rounded-sm bg-[#23A559]/20 border border-[#23A559]/30" />
+                          <span className="text-[9px] font-black text-[var(--text-muted)] uppercase opacity-60">14d History</span>
                         </div>
+                      </div>
+                      
+                      <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+                        {metrics.filter(m => (m.displayFormat === 'consistency' || m.type === 'boolean') && m.id !== 'tasks').map((m, mIdx) => {
+                          const history = [];
+                          for (let i = 0; i < 14; i++) {
+                            const d = subDays(currentDate, i);
+                            const dStr = format(d, 'yyyy-MM-dd');
+                            const s = allDailyStats.find(st => st.date === dStr);
+                            const val = s?.[m.id];
+                            history.push({
+                              date: dStr,
+                              dayName: format(d, 'EEEEE').charAt(0),
+                              done: val === true || val === 'true',
+                              isToday: isToday(d)
+                            });
+                          }
+                          const finalHistory = history.reverse();
+                          const streaks = metricStreaks[m.id] || { current: 0, highest: 0 };
 
-                        {/* Bars */}
-                        <div className="relative z-10 w-full flex items-end justify-between pr-6 sm:pr-10 gap-1 sm:gap-2">
-                          {weeklyData.map((day) => {
-                            const isSelected = selectedBarDate === day.date;
-                            return (
-                              <div 
-                                key={day.date} 
-                                onClick={() => setSelectedBarDate(isSelected ? null : day.date)}
-                                className="flex flex-col items-center gap-3 group/bar relative cursor-pointer mx-0.5 sm:mx-1 flex-1 min-w-0 max-w-[40px] select-none"
-                              >
-                                {/* Hover Value Label */}
-                                <div className={`absolute -top-7 left-1/2 -translate-x-1/2 transition-all duration-200 pointer-events-none scale-90 z-20 ${
-                                  isSelected ? 'opacity-100 scale-100' : 'opacity-0 group-hover/bar:opacity-100 group-hover/bar:scale-100'
-                                }`}>
-                                  <span className="text-[10px] font-black text-white bg-[#5865F2] px-2 py-0.5 rounded-md shadow-xl border border-white/10 whitespace-nowrap">
-                                    {day.hours.toFixed(1)}h
-                                  </span>
-                                </div>
-                                
-                                <div className={`relative w-full max-w-[22px] sm:max-w-[32px] bg-[var(--bg-modifier-selected)]/20 rounded-t-sm rounded-b-sm h-32 transition-colors overflow-hidden ${
-                                  isSelected ? 'bg-[var(--bg-modifier-selected)]/40' : 'group-hover/bar:bg-[var(--bg-modifier-selected)]/40'
-                                }`}>
-                                  <div className="w-full h-full absolute inset-0">
-                                    <motion.div 
-                                      whileHover={{ opacity: 0.9 }}
-                                      initial={{ height: 0 }}
-                                      animate={{ height: `${(day.hours / maxHours) * 100}%` }}
-                                      transition={{ duration: 1, ease: [0.23, 1, 0.32, 1] }}
-                                      className={`w-full absolute bottom-0 rounded-t-sm ${day.isToday ? 'bg-[#5865F2]' : 'bg-[var(--text-muted)]/60'}`}
-                                    />
+                          return (
+                            <motion.div 
+                              key={m.id}
+                              initial={{ opacity: 0, y: 10 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              transition={{ delay: mIdx * 0.1 }}
+                              className="bg-[var(--bg-floating)] p-6 rounded-[2rem] border border-[var(--border-subtle)] space-y-6 hover:border-[#23A559]/40 transition-all shadow-xl group/habit"
+                            >
+                              <div className="flex items-center justify-between">
+                                <div className="space-y-1">
+                                  <span className="text-sm font-black text-[var(--header-primary)] tracking-tight group-hover/habit:text-[#23A559] transition-colors">{m.displayName}</span>
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-[9px] font-bold text-[var(--text-muted)] uppercase tracking-widest opacity-50">Current Streak</span>
                                   </div>
                                 </div>
-                                <span className={`text-[10px] font-black uppercase tracking-widest ${day.isToday ? 'text-[var(--header-primary)]' : 'text-[var(--text-muted)] opacity-40'}`}>
-                                  {day.dayName}
+                                <div className="flex flex-col items-end">
+                                  <div className="flex items-center gap-1.5 bg-[#D97706]/10 px-3 py-1 rounded-full border border-[#D97706]/20">
+                                    <Flame className="w-3 h-3 text-[#D97706]" />
+                                    <span className="text-[11px] font-black text-[#D97706]">{streaks.current}d</span>
+                                  </div>
+                                  <span className="text-[8px] font-black text-[var(--text-muted)] uppercase mt-1 opacity-40">Best: {streaks.highest}d</span>
+                                </div>
+                              </div>
+                              
+                              <div 
+                                className="overflow-x-auto pb-2 scrollbar-none habit-scroll" 
+                                ref={(el) => {
+                                  if (el) {
+                                    // Smoothly scroll to the end (today) on initial load
+                                    el.scrollLeft = el.scrollWidth;
+                                  }
+                                }}
+                              >
+                                <div className="flex justify-between items-center gap-2 min-w-[420px] px-1">
+                                  {finalHistory.map((day, dIdx) => (
+                                    <div key={dIdx} className="flex flex-col items-center gap-3 flex-1">
+                                      <div 
+                                        className={`w-9 h-9 md:w-10 md:h-10 rounded-xl flex items-center justify-center transition-all duration-300 relative group/tile ${
+                                          day.done 
+                                            ? 'bg-[#23A559] text-white shadow-[0_4px_12px_rgba(35,165,89,0.3)] scale-105' 
+                                            : 'bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-muted)] opacity-30 hover:opacity-100 hover:border-[#23A559]/30'
+                                        } ${day.isToday ? 'ring-2 ring-[#5865F2] ring-offset-4 ring-offset-[var(--bg-floating)]' : ''}`}
+                                      >
+                                        {day.done ? (
+                                          <Check className="w-4 h-4 stroke-[4]" />
+                                        ) : (
+                                          <span className="text-[10px] font-black">{day.dayName}</span>
+                                        )}
+                                        {day.isToday && !day.done && (
+                                          <div className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-[#5865F2] rounded-full border-2 border-[var(--bg-floating)] animate-pulse" />
+                                        )}
+                                      </div>
+                                      <span className={`text-[8px] font-black uppercase tracking-tighter ${day.isToday ? 'text-[#5865F2]' : 'text-[var(--text-muted)] opacity-40'}`}>
+                                        {day.isToday ? 'Today' : format(subDays(currentDate, 13 - dIdx), 'd MMM')}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            </motion.div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Metrics with Weekly Format */}
+                  <div className="pt-8 border-t border-white/5 space-y-12">
+                    {metrics.filter(m => m.displayFormat === 'weekly' && m.type !== 'boolean').map((m) => {
+                      const todayValue = Number(statsRecord[m.id] || 0);
+                      const mMaxHours = m.elite || 13;
+                      
+                      // Calculate weekly data for this specific metric
+                      const mWeeklyData = eachDayOfInterval({
+                        start: startOfWeek(new Date(), { weekStartsOn: 1 }),
+                        end: endOfWeek(new Date(), { weekStartsOn: 1 })
+                      }).map(date => {
+                        const dateStr = format(date, 'yyyy-MM-dd');
+                        const dayStats = allDailyStats.find(s => s.date === dateStr);
+                        return {
+                          date: dateStr,
+                          dayName: format(date, 'EEEEE'),
+                          value: Number(dayStats?.[m.id] || 0),
+                          isToday: dateStr === currentDayStr
+                        };
+                      });
+
+                      const mAvg = mWeeklyData.reduce((acc, d) => acc + d.value, 0) / 7;
+
+                      return (
+                        <div key={m.id} className="space-y-6">
+                          <div className="text-center space-y-1">
+                            <h2 className="text-4xl font-black text-[var(--header-primary)] tracking-tight">
+                              {m.id === 'studyHours' ? formatStudyTime(todayValue) : todayValue}
+                            </h2>
+                            <p className="text-[var(--text-muted)] text-[12px] font-black uppercase tracking-widest opacity-60">Today's {m.displayName}</p>
+                          </div>
+
+                          <div className="bg-[var(--bg-floating)] p-8 rounded-[2.5rem] border border-[var(--border-subtle)] relative overflow-hidden group hover:border-[var(--text-muted)]/20 transition-all shadow-xl">
+                            <div className="absolute top-0 right-0 w-64 h-64 bg-[#5865F2]/5 rounded-full -mr-32 -mt-32 blur-3xl opacity-0 group-hover:opacity-100 transition-opacity" />
+                            
+                            <div className="relative h-48 flex items-end justify-between px-2">
+                              {/* Grid Lines */}
+                              <div className="absolute inset-0 flex flex-col justify-between pointer-events-none pb-8 pr-2">
+                                {[Math.ceil(mMaxHours), Math.ceil(mMaxHours * 0.66), Math.ceil(mMaxHours * 0.33), 0].map((val) => (
+                                  <div key={val} className="relative flex items-center">
+                                    <div className="flex-1 h-[1px] bg-[var(--border-subtle)]" />
+                                    <span className="text-[9px] font-black text-[var(--text-muted)] opacity-60 ml-4">{val}{m.id === 'studyHours' ? 'h' : ''}</span>
+                                  </div>
+                                ))}
+                              </div>
+
+                              {/* Bars */}
+                              <div className="relative z-10 w-full flex items-end justify-between pr-6 sm:pr-10 gap-1 sm:gap-2">
+                                {mWeeklyData.map((day) => {
+                                  const isSelected = selectedBarDate === day.date;
+                                  return (
+                                    <div 
+                                      key={day.date} 
+                                      onClick={() => setSelectedBarDate(isSelected ? null : day.date)}
+                                      className="flex flex-col items-center gap-3 group/bar relative cursor-pointer mx-0.5 sm:mx-1 flex-1 min-w-0 max-w-[40px] select-none"
+                                    >
+                                      <div className={`absolute -top-7 left-1/2 -translate-x-1/2 transition-all duration-200 pointer-events-none scale-90 z-20 ${
+                                        isSelected ? 'opacity-100 scale-100' : 'opacity-0 group-hover/bar:opacity-100 group-hover/bar:scale-100'
+                                      }`}>
+                                        <span className="text-[10px] font-black text-white bg-[#5865F2] px-2 py-0.5 rounded-md shadow-xl border border-white/10 whitespace-nowrap">
+                                          {day.value.toFixed(1)}{m.id === 'studyHours' ? 'h' : ''}
+                                        </span>
+                                      </div>
+                                      
+                                      <div className={`relative w-full max-w-[22px] sm:max-w-[32px] bg-[var(--bg-modifier-selected)]/20 rounded-t-sm rounded-b-sm h-32 transition-colors overflow-hidden ${
+                                        isSelected ? 'bg-[var(--bg-modifier-selected)]/40' : 'group-hover/bar:bg-[var(--bg-modifier-selected)]/40'
+                                      }`}>
+                                        <div className="w-full h-full absolute inset-0">
+                                          <motion.div 
+                                            whileHover={{ opacity: 0.9 }}
+                                            initial={{ height: 0 }}
+                                            animate={{ height: `${Math.min(100, (day.value / mMaxHours) * 100)}%` }}
+                                            transition={{ duration: 1, ease: [0.23, 1, 0.32, 1] }}
+                                            className={`w-full absolute bottom-0 rounded-t-sm ${day.isToday ? 'bg-[#5865F2]' : 'bg-[var(--text-muted)]/60'}`}
+                                          />
+                                        </div>
+                                      </div>
+                                      <span className={`text-[10px] font-black uppercase tracking-widest ${day.isToday ? 'text-[var(--header-primary)]' : 'text-[var(--text-muted)] opacity-40'}`}>
+                                        {day.dayName}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            <div className="mt-8 flex items-center justify-center gap-4 py-4 border-t border-white/[0.03]">
+                              <ChevronLeft className="w-4 h-4 text-[var(--text-muted)] cursor-not-allowed opacity-20" />
+                              <span className="text-[11px] font-black text-[var(--header-primary)] uppercase tracking-widest">
+                                {format(currentDate, 'EEE, d MMM')}
+                              </span>
+                              <ChevronLeft className="w-4 h-4 text-[var(--text-muted)] transform rotate-180 cursor-not-allowed opacity-20" />
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div className="bg-[var(--bg-secondary)]/50 p-6 rounded-3xl border border-[var(--border-subtle)] space-y-4">
+                              <div className="space-y-1">
+                                <h4 className="text-[11px] font-black text-[var(--header-primary)] uppercase tracking-[0.2em] flex items-center gap-2">
+                                  <div className="w-1.5 h-1.5 rounded-full bg-[#5865F2] animate-pulse" />
+                                  {m.displayName} Continuity
+                                </h4>
+                                <p className="text-[10px] text-[var(--text-muted)] font-medium leading-relaxed">Consistency in {m.displayName.toLowerCase()} is key to achieving elite performance.</p>
+                              </div>
+                              
+                              <div className="grid grid-cols-2 gap-3">
+                                <div className="bg-[var(--bg-tertiary)] p-3 rounded-2xl border border-[var(--border-subtle)]">
+                                  <span className="text-[8px] font-black text-[var(--text-muted)] uppercase tracking-widest block mb-1 opacity-50">Efficiency</span>
+                                  <span className={`text-[11px] font-black leading-none ${todayValue >= (m.standard || 5) ? 'text-[#23A559]' : 'text-[#D97706]'}`}>
+                                    {todayValue >= (m.elite || 10) ? 'Mastery' : todayValue >= (m.standard || 5) ? 'Standard' : 'Initial'}
+                                  </span>
+                                </div>
+                                <div className="bg-[var(--bg-tertiary)] p-3 rounded-2xl border border-[var(--border-subtle)]">
+                                  <span className="text-[8px] font-black text-[var(--text-muted)] uppercase tracking-widest block mb-1 opacity-50">Avg</span>
+                                  <span className="text-[11px] font-black text-[var(--header-primary)] leading-none">{mAvg.toFixed(1)}{m.id === 'studyHours' ? 'h' : ''} / Day</span>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="bg-[var(--bg-secondary)]/50 p-6 rounded-3xl border border-[var(--border-subtle)] flex flex-col justify-center shadow-inner">
+                              <div className="flex items-center justify-between mb-4">
+                                <span className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest opacity-80">Weekly Load</span>
+                                <span className="text-xl font-black text-[var(--header-primary)] leading-none">
+                                  {mAvg.toFixed(1)}{m.id === 'studyHours' ? 'h' : ''}
                                 </span>
                               </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <div className="mt-8 flex items-center justify-center gap-4 py-4 border-t border-white/[0.03]">
-                        <ChevronLeft className="w-4 h-4 text-[var(--text-muted)] cursor-not-allowed opacity-20" />
-                        <span className="text-[11px] font-black text-[var(--header-primary)] uppercase tracking-widest">
-                          {format(currentDate, 'EEE, d MMM')}
-                        </span>
-                        <ChevronLeft className="w-4 h-4 text-[var(--text-muted)] transform rotate-180 cursor-not-allowed opacity-20" />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div className="bg-[var(--bg-secondary)]/50 p-6 rounded-3xl border border-[var(--border-subtle)] space-y-4">
-                        <div className="space-y-1">
-                          <h4 className="text-[11px] font-black text-[var(--header-primary)] uppercase tracking-[0.2em] flex items-center gap-2">
-                            <div className="w-1.5 h-1.5 rounded-full bg-[#5865F2] animate-pulse" />
-                            Focus Continuity
-                          </h4>
-                          <p className="text-[10px] text-[var(--text-muted)] font-medium leading-relaxed">Consistency in daily focus hours is the predictor of long-term academic excellence.</p>
-                        </div>
-                        
-                        <div className="grid grid-cols-2 gap-3">
-                          <div className="bg-[var(--bg-tertiary)] p-3 rounded-2xl border border-[var(--border-subtle)]">
-                            <span className="text-[8px] font-black text-[var(--text-muted)] uppercase tracking-widest block mb-1 opacity-50">Efficiency</span>
-                            <span className={`text-[11px] font-black leading-none ${Number(studyHours) >= 4 ? 'text-[#23A559]' : 'text-[#D97706]'}`}>
-                              {Number(studyHours) >= 8 ? 'Mastery' : Number(studyHours) >= 4 ? 'Deep Focus' : 'Base Focus'}
-                            </span>
-                          </div>
-                          <div className="bg-[var(--bg-tertiary)] p-3 rounded-2xl border border-[var(--border-subtle)]">
-                            <span className="text-[8px] font-black text-[var(--text-muted)] uppercase tracking-widest block mb-1 opacity-50">Target</span>
-                            <span className="text-[11px] font-black text-[var(--header-primary)] leading-none">7.0h / Day</span>
+                              <div className="h-2 w-full bg-[var(--bg-tertiary)] rounded-full overflow-hidden border border-[var(--border-subtle)]">
+                                <motion.div 
+                                  initial={{ width: 0 }}
+                                  animate={{ width: `${Math.min(100, (mAvg / mMaxHours) * 100)}%` }}
+                                  className="h-full bg-gradient-to-r from-[#5865F2] to-[#4752C4] rounded-full shadow-[0_4px_12px_rgba(88,101,242,0.3)]"
+                                />
+                              </div>
+                            </div>
                           </div>
                         </div>
-                      </div>
-
-                      <div className="bg-[var(--bg-secondary)]/50 p-6 rounded-3xl border border-[var(--border-subtle)] flex flex-col justify-center shadow-inner">
-                        <div className="flex items-center justify-between mb-4">
-                          <span className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest opacity-80">Weekly Average</span>
-                          <span className="text-xl font-black text-[var(--header-primary)] leading-none">
-                            {(weeklyData.reduce((acc, d) => acc + d.hours, 0) / 7).toFixed(1)}h
-                          </span>
-                        </div>
-                        <div className="h-2 w-full bg-[var(--bg-tertiary)] rounded-full overflow-hidden border border-[var(--border-subtle)]">
-                          <motion.div 
-                            initial={{ width: 0 }}
-                            animate={{ width: `${(weeklyData.reduce((acc, d) => acc + d.hours, 0) / (7 * 9)) * 100}%` }}
-                            className="h-full bg-gradient-to-r from-[#5865F2] to-[#4752C4] rounded-full shadow-[0_4px_12px_rgba(88,101,242,0.3)]"
-                          />
-                        </div>
-                      </div>
-                    </div>
+                      );
+                    })}
                   </div>
-
                 </div>
               </motion.div>
             )}
@@ -1891,6 +2121,68 @@ export default function ProfilePage() {
                     <div className="w-full h-12 bg-white rounded" />
                     <span className={`text-sm font-bold ${profile?.theme === 'light' ? 'text-[#5865F2]' : 'text-[#313338]'}`}>Light</span>
                   </div>
+                </div>
+              </motion.div>
+            )}
+
+            {/* Contact Us Section */}
+            {activeTab === 'contact' && (
+              <motion.div
+                initial={{ opacity: 0, y: 20 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="space-y-6"
+              >
+                <div className="space-y-2">
+                  <h1 className="text-2xl font-bold text-[var(--header-primary)] flex items-center gap-2">
+                    <Mail className="w-6 h-6 text-[#5865F2]" />
+                    Contact Us
+                  </h1>
+                  <p className="text-[var(--text-muted)] text-sm">Have an issue or some feedback? Send us a direct message.</p>
+                </div>
+
+                <div className="bg-[var(--bg-secondary)] rounded-2xl p-6 border border-[var(--border-subtle)] space-y-4">
+                  <div className="flex items-center gap-3 mb-2">
+                    <div className="w-8 h-8 rounded-full bg-[#5865F2]/10 flex items-center justify-center text-[#5865F2]">
+                      <MessageSquare className="w-4 h-4" />
+                    </div>
+                    <span className="text-xs font-black uppercase tracking-widest text-[var(--text-muted)]">Your Message</span>
+                  </div>
+
+                  <textarea
+                    value={feedbackText}
+                    onChange={(e) => setFeedbackText(e.target.value)}
+                    placeholder="Type your feedback or describe the issue you are facing..."
+                    className="w-full h-32 bg-[var(--bg-primary)] text-[var(--text-normal)] p-4 rounded-xl border border-[var(--border-subtle)] focus:border-[#5865F2] outline-none text-sm transition-all resize-none font-medium"
+                    disabled={isSubmittingFeedback || isImpersonating}
+                  />
+
+                  <div className="flex flex-col md:flex-row items-center justify-between gap-4">
+                    <div className="flex items-center gap-2 text-[10px] font-bold text-[var(--text-muted)] uppercase tracking-tight">
+                      <Shield className="w-3 h-3" />
+                      Only Super Admin can see your feedback
+                    </div>
+                    
+                    <button
+                      onClick={handleSendFeedback}
+                      disabled={!feedbackText.trim() || isSubmittingFeedback || isImpersonating}
+                      className="w-full md:w-auto px-6 py-3 bg-[#5865F2] hover:bg-[#4752C4] disabled:opacity-50 text-white rounded-xl font-bold text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-[#5865F2]/20"
+                    >
+                      {isSubmittingFeedback ? (
+                        <Activity className="w-4 h-4 animate-spin" />
+                      ) : feedbackSuccess ? (
+                        <Check className="w-4 h-4" />
+                      ) : (
+                        <Send className="w-4 h-4" />
+                      )}
+                      {isSubmittingFeedback ? 'SENDING...' : feedbackSuccess ? 'SENT SUCCESSFULLY!' : 'SEND FEEDBACK'}
+                    </button>
+                  </div>
+
+                  {isImpersonating && (
+                    <p className="text-[10px] text-[#F23F43] font-black uppercase tracking-widest text-center mt-2">
+                      Feedback is disabled during impersonation
+                    </p>
+                  )}
                 </div>
               </motion.div>
             )}

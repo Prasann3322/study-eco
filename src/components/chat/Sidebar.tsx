@@ -114,11 +114,13 @@ export default function Sidebar({ channels, activeChannelId, onChannelSelect }: 
     <>
       <div className="w-full md:w-60 bg-[var(--bg-secondary)] flex flex-col h-full flex-shrink-0">
         <header className="h-16 md:h-12 px-6 md:px-4 flex items-center shadow-sm border-b border-[var(--border-subtle)] font-bold text-[var(--header-primary)] justify-between cursor-pointer hover:bg-[var(--bg-modifier-selected)] bg-[var(--bg-tertiary)]/30 backdrop-blur-md">
-          <div className="flex flex-col md:flex-row md:items-center gap-0.5 md:gap-2">
-            <span className="truncate text-sm md:text-base tracking-tight">Study Eco</span>
-            <span className="md:hidden text-[9px] font-black text-[#5865F2] uppercase tracking-[0.2em] leading-none">Comms Hub</span>
+          <div className="flex flex-col gap-0.5 min-w-0">
+            <span className="truncate text-sm md:text-base tracking-tight leading-tight">Study Eco</span>
+            <span className="text-[9px] font-black text-[#5865F2] uppercase tracking-[0.1em] leading-none truncate">
+              Room: {roomId || 'Global'}
+            </span>
           </div>
-          <svg className="w-4 h-4 text-[var(--text-muted)]" fill="currentColor" viewBox="0 0 20 20"><path d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z"/></svg>
+          <svg className="w-4 h-4 text-[var(--text-muted)] shrink-0" fill="currentColor" viewBox="0 0 20 20"><path d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z"/></svg>
         </header>
 
         <div className="flex-1 overflow-y-auto px-4 md:px-2 py-6 md:py-3 custom-scrollbar">

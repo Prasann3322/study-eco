@@ -123,4 +123,58 @@ router.post("/solution-hero", async (req, res) => {
   }
 });
 
+import { getApps, initializeApp, getApp } from "firebase-admin/app";
+import { getMessaging } from "firebase-admin/messaging";
+import firebaseConfig from "../../firebase-applet-config.json";
+
+// Initialize admin messaging cleanly
+const adminAppForMessaging = getApps().length === 0 
+  ? initializeApp({ projectId: firebaseConfig.projectId }) 
+  : getApp();
+
+const messagingClient = getMessaging(adminAppForMessaging);
+
+router.post("/send-push", async (req, res) => {
+  const { tokens, title, body, url } = req.body;
+
+  if (!tokens || !Array.isArray(tokens) || tokens.length === 0) {
+    return res.json({ success: true, message: "No active push tokens specified." });
+  }
+
+  const cleanTokens = tokens.filter(t => typeof t === "string" && t.trim().length > 0);
+  if (cleanTokens.length === 0) {
+    return res.json({ success: true, message: "No valid, non-empty push tokens identified." });
+  }
+
+  console.log(`[PushAPI] Sending push notification via FCM to ${cleanTokens.length} tokens. Title: "${title}"`);
+
+  const payload = {
+    notification: {
+      title: title || "New Notification",
+      body: body || "",
+    },
+    data: {
+      url: url || "/"
+    },
+    tokens: cleanTokens
+  };
+
+  try {
+    const response = await messagingClient.sendEachForMulticast(payload);
+    console.log(`[PushAPI] FCM Multicast Result: ${response.successCount} succeeded, ${response.failureCount} failed.`);
+    return res.json({
+      success: true,
+      successCount: response.successCount,
+      failureCount: response.failureCount
+    });
+  } catch (err: any) {
+    console.error("[PushAPI] Error dispatching FCM multicast:", err);
+    // Gracefully handle if push is disabled on the GCP project by returning success/failure indicators
+    return res.json({
+      success: false,
+      error: err.message || String(err)
+    });
+  }
+});
+
 export default router;

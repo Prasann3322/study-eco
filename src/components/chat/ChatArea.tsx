@@ -18,6 +18,7 @@ import { useNavigate } from 'react-router-dom';
 import { useNotificationContext } from '../../context/NotificationContext';
 import { soundService, SOUNDS } from '../../lib/audio';
 import { useAuth } from '../../context/AuthContext';
+import { triggerPushNotification } from '../../lib/push-trigger';
 
 interface ChatAreaProps {
   channel: Channel | null;
@@ -166,6 +167,13 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
         
         clearStagedFile();
 
+        // Trigger client-initiated push notifications via FCM
+        triggerPushNotification(roomId || 'global', {
+          title: `${senderName} in #${channel.name}`,
+          body: textPayload.trim() ? `[Image] ${textPayload}` : '[Sent an image]',
+          url: `/channel/${channel.id}`
+        });
+
         if (isAIHeroTrigger) {
           setIsBotTyping(true);
           fetch('/api/messages/solution-hero', {
@@ -193,6 +201,13 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
           senderPhotoURL: senderPhotoURL,
           createdAt: serverTimestamp(),
           ...(replyPayload && { replyTo: replyPayload })
+        });
+
+        // Trigger client-initiated push notifications via FCM
+        triggerPushNotification(roomId || 'global', {
+          title: `${senderName} in #${channel.name}`,
+          body: textPayload,
+          url: `/channel/${channel.id}`
         });
 
         if (isAIHeroTrigger) {
@@ -277,13 +292,18 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
     <div className="flex-1 flex flex-col bg-[var(--bg-primary)] relative min-w-0 h-full min-h-0 overflow-hidden">
       {/* Header */}
       <header className="hidden md:flex h-12 px-4 items-center border-b border-[var(--border-subtle)] justify-between shrink-0">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           <span className="text-[#80848E] font-light text-2xl">#</span>
-          <h3 className="font-bold text-[var(--header-primary)]">{channel.name}</h3>
+          <h3 className="font-bold text-[var(--header-primary)] truncate">{channel.name}</h3>
+          {roomId && (
+            <span className="text-[9.5px] font-black font-mono text-[#5865F2] uppercase bg-[#5865F2]/10 border border-[#5865F2]/20 px-1.5 py-0.5 rounded leading-none">
+              Room: {roomId}
+            </span>
+          )}
           {channel.description && !isGeminiOpen && (
             <>
-              <div className="h-4 w-[1px] bg-[var(--border-subtle)] mx-2" />
-              <p className="text-sm text-[var(--text-muted)] truncate max-w-md">{channel.description}</p>
+              <div className="hidden lg:block h-4 w-[1px] bg-[var(--border-subtle)] mx-2 shrink-0" />
+              <p className="hidden lg:block text-sm text-[var(--text-muted)] truncate max-w-md">{channel.description}</p>
             </>
           )}
         </div>

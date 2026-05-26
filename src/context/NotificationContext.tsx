@@ -39,6 +39,70 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   const registerNavigate = useCallback((navFn: (path: string) => void) => {
     navigateRef.current = navFn;
   }, []);
+
+  // Register Service Worker for robust system notifications
+  useEffect(() => {
+    if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js')
+        .then((reg) => {
+          console.log('[ServiceWorker] registered with scope:', reg.scope);
+        })
+        .catch((err) => {
+          console.error('[ServiceWorker] registration failed:', err);
+        });
+    }
+  }, []);
+
+  const showLocalNotification = useCallback(async (title: string, options: NotificationOptions & { url?: string }) => {
+    if (typeof window === 'undefined' || !('Notification' in window) || Notification.permission !== 'granted' || !notificationsEnabled) {
+      return;
+    }
+
+    const targetUrl = options.url || '/';
+
+    // Try service worker ready registration
+    if ('serviceWorker' in navigator) {
+      try {
+        const registration = await navigator.serviceWorker.ready;
+        if (registration && 'showNotification' in registration) {
+          await registration.showNotification(title, {
+            ...options,
+            data: { url: targetUrl }
+          });
+          
+          // Also post message to service worker controller to ensure background worker is active
+          if (navigator.serviceWorker.controller) {
+            navigator.serviceWorker.controller.postMessage({
+              type: 'SHOW_NOTIFICATION',
+              title,
+              body: options.body,
+              icon: options.icon,
+              tag: options.tag,
+              url: targetUrl
+            });
+          }
+          return;
+        }
+      } catch (err) {
+        console.warn('[NOTIF_SW] ready check or showNotification failed, using fallback:', err);
+      }
+    }
+
+    try {
+      const notificationInstance = new Notification(title, options);
+      notificationInstance.onclick = (e) => {
+        e.preventDefault();
+        window.focus();
+        if (navigateRef.current) {
+          navigateRef.current(targetUrl);
+        } else {
+          window.location.href = targetUrl;
+        }
+      };
+    } catch (err) {
+      console.error('[NOTIF_CONSTRUCTOR] Failed to trigger standard notification fallback:', err);
+    }
+  }, [notificationsEnabled]);
   
   const { user: authUser, impersonatedUser, roomId, loading } = useAuth();
   const user = impersonatedUser || authUser;
@@ -77,12 +141,77 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     return () => unsub();
   }, [user, loading]);
 
+  // Unified Notification Permission initialization and listeners for Capacitor Mobile
+  useEffect(() => {
+    if (!user || impersonatedUser || loading) return;
+
+    const initCapacitorPush = async () => {
+      try {
+        const { Capacitor } = await import('@capacitor/core');
+        if (Capacitor.isNativePlatform()) {
+          console.log('[Capacitor] Native platform detected. Initializing push notifications.');
+          const { PushNotifications } = await import('@capacitor/push-notifications');
+          
+          // Request mobile device token registration permissions
+          const permStatus = await PushNotifications.requestPermissions();
+          if (permStatus.receive === 'granted') {
+            await PushNotifications.register();
+          }
+
+          // Register device registration token listener (Safely save to user profile root inside /users/{userId}/pushTokens)
+          await PushNotifications.addListener('registration', async (token) => {
+            console.log('[CapacitorPush] Token registered successfully:', token.value);
+            const userRef = doc(db, 'users', user.uid);
+            try {
+              const userSnap = await getDoc(userRef);
+              if (userSnap.exists()) {
+                const userData = userSnap.data();
+                const currentTokens: string[] = userData.pushTokens || [];
+                if (!currentTokens.includes(token.value)) {
+                  const updatedTokens = [...currentTokens, token.value];
+                  await setDoc(userRef, { pushTokens: updatedTokens }, { merge: true });
+                  console.log('[CapacitorPush] Token saved to Firestore array field pushTokens.');
+                }
+              }
+            } catch (err) {
+              console.error('[CapacitorPush] Error saving token to Firestore:', err);
+            }
+          });
+
+          // Configure native listener to capture incoming remote push payloads
+          await PushNotifications.addListener('pushNotificationReceived', (notification) => {
+            console.log('[CapacitorPush] Push notification received in foreground/background active:', notification);
+          });
+        }
+      } catch (err) {
+        console.error('[CapacitorPush] Push initialization error:', err);
+      }
+    };
+
+    initCapacitorPush();
+  }, [user, impersonatedUser, loading]);
+
   const requestPermission = async () => {
+    // 1. Web: Request native browser permissions
     if (typeof Notification !== 'undefined') {
       const result = await Notification.requestPermission();
       if (result === 'granted' && user && !impersonatedUser) {
         await setDoc(doc(db, 'users', user.uid), { notificationsEnabled: true }, { merge: true });
       }
+    }
+
+    // 2. Capacitor native push permission request/registration logic
+    try {
+      const { Capacitor } = await import('@capacitor/core');
+      if (Capacitor.isNativePlatform()) {
+        const { PushNotifications } = await import('@capacitor/push-notifications');
+        const permStatus = await PushNotifications.requestPermissions();
+        if (permStatus.receive === 'granted') {
+          await PushNotifications.register();
+        }
+      }
+    } catch (err) {
+      console.warn('[PermissionHook] Native push permission request failed:', err);
     }
   };
 
@@ -186,11 +315,10 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
                 // ONLY trigger push/sounds for messages after app opened
                 if (createdAt > sessionStartTime.current) {
-                  const isGranted = typeof Notification !== 'undefined' && Notification.permission === 'granted';
                   const isNotSender = msg.senderId !== user.uid;
                   const isNotActiveChannel = channelId !== activeChannelId;
 
-                  if (isGranted && isNotSender && isNotActiveChannel && notificationsEnabled) {
+                  if (isNotSender && isNotActiveChannel) {
                     const channelName = channelDoc.data().name;
                     const title = `${msg.senderName} in #${channelName}`;
                     
@@ -205,25 +333,12 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
                     const icon = msg.senderPhotoURL || 'https://api.dicebear.com/7.x/bottts/svg?seed=study-eco';
 
-                    try {
-                      const notificationInstance = new Notification(title, {
-                        body,
-                        icon,
-                        tag: channelId
-                      });
-
-                      notificationInstance.onclick = (e) => {
-                        e.preventDefault();
-                        window.focus();
-                        if (navigateRef.current) {
-                          navigateRef.current(`/channel/${channelId}`);
-                        } else {
-                          window.location.href = `/channel/${channelId}`;
-                        }
-                      };
-                    } catch (err) {
-                      console.error("Failed to construct or trigger native notification:", err);
-                    }
+                    showLocalNotification(title, {
+                      body,
+                      icon,
+                      tag: channelId,
+                      url: `/channel/${channelId}`
+                    });
                   }
                   soundService.play(isMention ? SOUNDS.MENTION : SOUNDS.MESSAGE);
                 }
@@ -265,11 +380,16 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         // ONLY trigger push/sounds for announcements after app opened
         if (createdAt > sessionStartTime.current) {
           soundService.play(SOUNDS.MENTION); 
-          if (notificationsEnabled && document.visibilityState !== 'visible') {
-            new Notification("New Announcement!", {
-              body: lastAnnouncement.title,
-            });
-          }
+          const title = "New Announcement!";
+          const body = lastAnnouncement.title || "A new update has been posted.";
+          const icon = 'https://api.dicebear.com/7.x/bottts/svg?seed=study-eco-announcement';
+          
+          showLocalNotification(title, {
+            body,
+            icon,
+            tag: 'announcement',
+            url: '/?announcements=true'
+          });
         }
       }
     }, (err) => {

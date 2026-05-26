@@ -67,12 +67,30 @@
         "authorName": { "type": "string" }
       },
       "required": ["title", "content", "createdAt", "authorId"]
+    },
+    "Feedback": {
+      "title": "Feedback",
+      "description": "User feedback or issue reports",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "displayName": { "type": "string" },
+        "message": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["new", "resolved"] }
+      },
+      "required": ["userId", "userEmail", "displayName", "message", "createdAt", "status"]
     }
   },
   "firestore": {
     "/announcements/{announcementId}": {
       "schema": "Announcement",
       "description": "Public announcements from admins"
+    },
+    "/feedbacks/{feedbackId}": {
+      "schema": "Feedback",
+      "description": "User message transmissions to admin"
     },
     "/users/{userId}": {
       "schema": "User",

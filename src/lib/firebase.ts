@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { initializeFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import { initializeFirestore, doc, getDocFromServer, enableNetwork, disableNetwork } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
@@ -9,6 +9,18 @@ export const db = initializeFirestore(app, {
   experimentalForceLongPolling: true,
 }, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+
+// Connectivity Monitoring
+let isOfflineReported = false;
+export async function forceReconnect() {
+  try {
+    await disableNetwork(db);
+    await enableNetwork(db);
+    console.log("Firestore: Forced network reconnection attempt.");
+  } catch (e) {
+    console.error("Firestore: Reconnection attempt failed.", e);
+  }
+}
 
 // CRITICAL CONSTRAINT: Test connection to Firestore on boot
 async function testConnection() {
@@ -20,7 +32,11 @@ async function testConnection() {
   } catch (error) {
     if (error instanceof Error) {
       if (error.message.includes('the client is offline') || (error as any).code === 'unavailable') {
-        console.error("CRITICAL: Firestore client reported offline or unavailable. Please check your Firebase configuration and internet connection.", error);
+        if (!isOfflineReported) {
+          console.error("CRITICAL: Firestore client reported offline or unavailable. This project might be in a different region or experiencing temporary connectivity issues. Retrying in 5s...");
+          isOfflineReported = true;
+          setTimeout(() => { isOfflineReported = false; testConnection(); }, 5000);
+        }
       } else if ((error as any).code === 'permission-denied') {
         console.log("Firestore connection test: Success (reached server, permission denied as expected)");
       } else {

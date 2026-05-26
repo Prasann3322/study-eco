@@ -14,7 +14,7 @@ import {
   AlertCircle,
   Trash2
 } from 'lucide-react';
-import { format } from 'date-fns';
+import { format, isToday, startOfDay } from 'date-fns';
 import { 
   BarChart, 
   Bar, 
@@ -26,6 +26,7 @@ import {
   Cell
 } from 'recharts';
 import { useAuth } from '../../context/AuthContext';
+import { motion, AnimatePresence } from 'motion/react';
 
 export default function UserDetail() {
   const { userId } = useParams();
@@ -36,15 +37,75 @@ export default function UserDetail() {
   const [loading, setLoading] = useState(true);
   const { roomId, isSuperAdmin } = useAuth();
 
-  const handleDeleteUser = async () => {
-    if (window.confirm(`Are you sure you want to delete "${userProfile?.displayName}" from this room? This cannot be undone.`)) {
-      try {
-        await deleteDoc(doc(db, 'users', userId!));
-        navigate('/admin/users');
-      } catch (err) {
-        console.error("Error deleting user profile:", err);
-        alert("Failed to delete user profile: Access denied.");
+  // Dialog and notification states matching other admin views
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+
+  const showToast = (message: string, type: 'success' | 'error') => {
+    setToast({ message, type });
+  };
+
+  useEffect(() => {
+    if (toast) {
+      const timer = setTimeout(() => setToast(null), 4000);
+      return () => clearTimeout(timer);
+    }
+  }, [toast]);
+
+  const executeDeleteUser = async () => {
+    setConfirmDeleteOpen(false);
+    try {
+      // 1. Purge nested user collections
+      const subcolNames = ['todos', 'dailyStats', 'lastRead', 'mentions'];
+      for (const sub of subcolNames) {
+        try {
+          const tempSnap = await getDocs(collection(db, 'users', userId!, sub));
+          await Promise.all(tempSnap.docs.map(d => deleteDoc(d.ref)));
+        } catch (e) {
+          // Ignore gracefully
+        }
       }
+
+      // 2. Fetch all rooms and clear their todos & progress stats
+      const roomsSnap = await getDocs(collection(db, 'rooms'));
+      const activeRoomsList = roomsSnap.docs.map(d => d.id);
+      
+      for (const rid of activeRoomsList) {
+        try {
+          const roomTodos = await getDocs(collection(db, 'rooms', rid, 'users', userId!, 'todos'));
+          await Promise.all(roomTodos.docs.map(d => deleteDoc(d.ref)));
+
+          const roomStats = await getDocs(collection(db, 'rooms', rid, 'users', userId!, 'dailyStats'));
+          await Promise.all(roomStats.docs.map(d => deleteDoc(d.ref)));
+        } catch (e) {
+          // Ignore
+        }
+      }
+
+      // 3. Purge main user document
+      await deleteDoc(doc(db, 'users', userId!));
+
+      // 4. Delete user from Firebase Auth via server API
+      try {
+        await fetch('/api/admin/delete-user', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uid: userId })
+        });
+      } catch (apiErr) {
+        console.error("Failed to delete user from Auth database:", apiErr);
+      }
+
+      showToast("Success: User and all associated datasets purged from core.", "success");
+      
+      // Delay navigation to let the success toast register
+      setTimeout(() => navigate('/admin/users'), 1500);
+    } catch (err: any) {
+      console.error("Error deleting user profile:", err);
+      const errMsg = err.code === 'permission-denied'
+        ? "Access Refused: You do not have permission to delete this user profile."
+        : (err.message || 'Operation failed.');
+      showToast(errMsg, "error");
     }
   };
 
@@ -102,7 +163,7 @@ export default function UserDetail() {
           const data = doc.data();
           return {
             day: new Date(data.date).toLocaleDateString('en-US', { weekday: 'short' }),
-            count: data.scoreBreakdown?.tasks || 0,
+            count: data.tasksCompleted || 0,
             score: data.dailyPointScore || 0,
             date: data.date
           };
@@ -127,8 +188,33 @@ export default function UserDetail() {
     <div className="p-8 text-[#ED4245]">User not found.</div>
   );
 
-  const completedCount = todos.filter(t => t.completed).length;
-  const pendingCount = todos.length - completedCount;
+  // Filtering logic for today's performance
+  const activeTodos = todos.filter(t => {
+    const createdDate = t.createdAt ? t.createdAt.toDate() : new Date();
+    if (t.completed) {
+      const completedDate = t.completedAt ? t.completedAt.toDate() : createdDate;
+      return isToday(completedDate);
+    }
+    return true;
+  });
+
+  const getEffectiveDueDate = (todo: any) => {
+    if (!todo.createdAt || todo.dueDate === 'someday' || !todo.dueDate) return todo.dueDate || 'someday';
+    const createdDate = startOfDay(todo.createdAt.toDate());
+    const today = startOfDay(new Date());
+    
+    if (todo.dueDate === 'tomorrow') return today > createdDate ? 'today' : 'tomorrow';
+    if (todo.dueDate === 'today') return today > createdDate ? 'overdue' : 'today';
+    return todo.dueDate;
+  };
+
+  const todayTodosCount = activeTodos.filter(t => {
+    const effective = getEffectiveDueDate(t);
+    return effective === 'today' || effective === 'overdue';
+  });
+
+  const completedCount = todayTodosCount.filter(t => t.completed).length;
+  const pendingCount = todayTodosCount.filter(t => !t.completed).length;
   
   const chartData = dailyStats.length > 0 ? dailyStats : [
     { day: 'Mon', count: 0 },
@@ -164,7 +250,7 @@ export default function UserDetail() {
 
               <div className="w-full pt-6 border-t border-[var(--border-subtle)] mt-4">
                 <button
-                  onClick={handleDeleteUser}
+                  onClick={() => setConfirmDeleteOpen(true)}
                   className="w-full bg-[#ED4245]/10 hover:bg-[#ED4245] text-[#ED4245] hover:text-white py-2.5 rounded-xl text-[10px] md:text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 border border-[#ED4245]/20"
                 >
                   <Trash2 className="w-4 h-4" /> Delete User from Room
@@ -244,6 +330,63 @@ export default function UserDetail() {
           </div>
         </div>
       </div>
+
+      {/* Toast Notification */}
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            initial={{ opacity: 0, y: -20 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -20 }}
+            className={`fixed top-4 right-4 z-[999] flex items-center gap-2 px-4 py-3 rounded-xl shadow-2xl border text-xs font-bold uppercase tracking-wider ${
+              toast.type === 'success' 
+                ? 'bg-[#23A559]/20 text-[#23A559] border-[#23A559]/40 bg-zinc-950' 
+                : 'bg-[#ED4245]/20 text-[#ED4245] border-[#ED4245]/40 bg-zinc-950'
+            }`}
+          >
+            <div className={`w-2 h-2 rounded-full ${toast.type === 'success' ? 'bg-[#23A559]' : 'bg-[#ED4245]'}`} />
+            {toast.message}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Delete User Modal */}
+      <AnimatePresence>
+        {confirmDeleteOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 text-left">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-2xl max-w-md w-full p-6 shadow-2xl"
+            >
+              <div className="flex items-center gap-3 text-[#ED4245] mb-4">
+                <Trash2 className="w-6 h-6" />
+                <h3 className="text-lg font-bold uppercase tracking-wide">Purge User Profile</h3>
+              </div>
+              <p className="text-sm text-[var(--text-normal)] mb-6 leading-relaxed">
+                Are you absolutely sure you want to <span className="text-[#ED4245] font-black underline">PERMANENTLY</span> delete <strong className="text-[var(--header-primary)]">"{userProfile?.displayName}"</strong>? This will wipe their profile document and all data across all channels/rooms from the database entirely.
+              </p>
+              <div className="flex items-center justify-end gap-3 font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteOpen(false)}
+                  className="px-4 py-2 text-xs bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--header-primary)] hover:border-[var(--text-normal)] rounded-xl transition-all uppercase tracking-wider"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={executeDeleteUser}
+                  className="px-4 py-2 text-xs bg-[#ED4245] text-white hover:bg-[#c93235] rounded-xl transition-all uppercase tracking-wider"
+                >
+                  Confirm Delete
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

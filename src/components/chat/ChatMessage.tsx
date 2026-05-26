@@ -30,7 +30,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
   onJump,
   isHighlighted
 }) => {
-  const { user: authUser, impersonatedUser } = useAuth();
+  const { user: authUser, impersonatedUser, roomId } = useAuth();
   const user = impersonatedUser || authUser;
   const isImpersonating = !!impersonatedUser;
   
@@ -55,6 +55,8 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
       if (doc.exists()) {
         setSenderProfile(doc.data() as UserProfile);
       }
+    }, (err) => {
+      console.warn(`[ChatMessage] Error syncing profile for sender "${message.senderId}":`, err);
     });
     return () => unsubscribe();
   }, [message.senderId]);
@@ -104,7 +106,8 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
       return;
     }
     
-    const messageRef = doc(db, 'channels', channelId, 'messages', message.id);
+    const docPath = roomId ? `rooms/${roomId}/channels/${channelId}/messages/${message.id}` : `channels/${channelId}/messages/${message.id}`;
+    const messageRef = doc(db, docPath);
     const currentReactions = message.reactions || {};
     const emojiReactions = (currentReactions[emoji] as string[]) || [];
     
@@ -120,7 +123,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
         [`reactions.${emoji}`]: newReactions
       });
     } catch (error) {
-      handleFirebaseError(error, OperationType.UPDATE, `channels/${channelId}/messages/${message.id}`);
+      handleFirebaseError(error, OperationType.UPDATE, docPath);
     } finally {
       setShowEmojiPicker(false);
     }
@@ -129,12 +132,13 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
   const handleDeleteMessage = async () => {
     if (isImpersonating || !user || !channelId || !message.id) return;
     
-    const messageRef = doc(db, 'channels', channelId, 'messages', message.id);
+    const docPath = roomId ? `rooms/${roomId}/channels/${channelId}/messages/${message.id}` : `channels/${channelId}/messages/${message.id}`;
+    const messageRef = doc(db, docPath);
     try {
       await deleteDoc(messageRef);
       setShowConfirmDelete(false);
     } catch (error) {
-      handleFirebaseError(error, OperationType.DELETE, `channels/${channelId}/messages/${message.id}`);
+      handleFirebaseError(error, OperationType.DELETE, docPath);
     }
   };
 
@@ -209,7 +213,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
               isMe 
                 ? 'bg-[#5865F2] text-white rounded-xl md:rounded-2xl rounded-tr-none hover:bg-[#4752C4]' 
                 : message.isBot
-                  ? 'bg-[#5865F2]/10 text-[var(--chat-bubble-text)] rounded-xl md:rounded-2xl rounded-tl-none border border-[#5865F2]/30 shadow-[0_2px_10px_rgba(88,101,242,0.15)] overflow-hidden ring-1 ring-[#5865F2]/5'
+                  ? 'bg-[#5865F2]/10 text-[var(--chat-bubble-text)] rounded-xl md:rounded-2xl rounded-tl-none border border-[#5865F2]/30 shadow-[0_2px_10px_rgba(88,101,242,0.15)] ring-1 ring-[#5865F2]/5'
                   : message.isAdminMessage
                     ? 'bg-[#5865F2]/15 text-[var(--chat-bubble-text)] rounded-xl md:rounded-2xl rounded-tl-none border-2 border-[#5865F2]/40 ring-1 ring-[#5865F2]/10 shadow-[0_0_15px_-5px_rgba(88,101,242,0.4)]'
                     : 'bg-[var(--chat-bubble-bg)] text-[var(--chat-bubble-text)] rounded-xl md:rounded-2xl rounded-tl-none hover:bg-[var(--chat-bubble-bg-hover)]'
@@ -223,7 +227,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
             {/* Hover/Tap Actions Bar */}
             <div 
               onClick={(e) => e.stopPropagation()}
-              className={`absolute ${isMe ? 'right-0 -top-8' : 'left-0 -top-8'} bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-full flex items-center shadow-lg transition-all z-10 scale-95 md:scale-90 origin-bottom overflow-hidden ${
+              className={`absolute ${isMe ? 'right-0 -top-8' : 'left-0 -top-8'} bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-full flex items-center shadow-lg transition-all z-[50] scale-95 md:scale-90 origin-bottom overflow-hidden ${
                 isActionBarOpen 
                   ? 'opacity-100 scale-100 pointer-events-auto' 
                   : 'opacity-0 pointer-events-none md:group-hover:opacity-100 md:group-hover:pointer-events-auto'

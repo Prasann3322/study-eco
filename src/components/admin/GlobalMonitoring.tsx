@@ -15,6 +15,7 @@ import {
 import { format } from 'date-fns';
 import { handleFirebaseError, OperationType } from '../../lib/firebase';
 import { useAuth } from '../../context/AuthContext';
+import { triggerPushNotification } from '../../lib/push-trigger';
 
 export default function GlobalMonitoring() {
   const [channels, setChannels] = useState<any[]>([]);
@@ -78,6 +79,16 @@ export default function GlobalMonitoring() {
         senderPhotoURL: senderPhotoURL,
         createdAt: serverTimestamp(),
         isAdminMessage: true // Special flag for highlighting
+      });
+
+      const targetCh = channels.find(c => c.id === selectedChannel);
+      const chName = targetCh ? targetCh.name : 'general';
+
+      // Trigger client-initiated push notifications via FCM
+      triggerPushNotification(roomId, {
+        title: `${senderName} in #${chName}`,
+        body: inputText,
+        url: `/channel/${selectedChannel}`
       });
 
       setInputText('');

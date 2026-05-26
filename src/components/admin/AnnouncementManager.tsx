@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { useAuth } from '../../context/AuthContext';
+import { triggerPushNotification } from '../../lib/push-trigger';
 
 export default function AnnouncementManager() {
   const [announcements, setAnnouncements] = useState<any[]>([]);
@@ -51,6 +52,13 @@ export default function AnnouncementManager() {
         authorId: auth.currentUser?.uid,
         authorName: auth.currentUser?.displayName || 'Admin',
         createdAt: serverTimestamp()
+      });
+
+      // Trigger client-initiated push notifications via FCM
+      triggerPushNotification(roomId, {
+        title: `New Announcement: ${title.trim()}`,
+        body: content.trim(),
+        url: '/?announcements=true'
       });
       setTitle('');
       setContent('');

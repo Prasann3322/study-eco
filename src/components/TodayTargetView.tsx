@@ -79,13 +79,22 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
   const [currentDayStr, setCurrentDayStr] = useState(format(new Date(), 'yyyy-MM-dd'));
 
   // Stats State
-  const [flashcardsRevision, setFlashcardsRevision] = useState<number | string>(0);
-  const [practiceQuestions, setPracticeQuestions] = useState<number | string>(0);
-  const [studyHours, setStudyHours] = useState<number | string>(0);
-  const [testMaxMarks, setTestMaxMarks] = useState<number | string>('');
-  const [testObtainedMarks, setTestObtainedMarks] = useState<number | string>('');
+  const [metrics, setMetrics] = useState<any[]>([]);
+  const [statsRecord, setStatsRecord] = useState<Record<string, any>>({});
   const [isSavingStats, setIsSavingStats] = useState(false);
+  const [isBackgroundSaving, setIsBackgroundSaving] = useState(false);
   const [profile, setProfile] = useState<any>(null);
+
+  // Sync / Editing tracking refs to avoid race conditions and infinite loops
+  const isLocalUpdate = useRef(false);
+  const focusedFieldRef = useRef<string | null>(null);
+
+  const DEFAULT_METRICS = [
+    { id: 'tasks', displayName: 'Todo Targets', type: 'boolean', weight: 40, displayFormat: 'consistency' },
+    { id: 'flashcardsRevision', displayName: 'Flashcards', type: 'number', weight: 20, displayFormat: 'heatmap', standard: 70, elite: 150 },
+    { id: 'practiceQuestions', displayName: 'Practice Qs', type: 'number', weight: 20, displayFormat: 'heatmap', standard: 50, elite: 150 },
+    { id: 'studyHours', displayName: 'Study Hours', type: 'number', weight: 20, displayFormat: 'weekly', standard: 7, elite: 13 }
+  ];
 
   useEffect(() => {
     if (!user) return;
@@ -93,9 +102,28 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
     // Fetch Profile for metadata
     const unsubProfile = onSnapshot(doc(db, 'users', user.uid), (snap) => {
       if (snap.exists()) setProfile(snap.data());
+    }, (err) => {
+      console.warn('[TodayTargetView] Profile listener permission error:', err);
     });
 
     if (!roomId) return;
+
+    // Fetch dynamic metrics for the room configuration
+    const metricsDocRef = doc(db, 'rooms', roomId, 'config', 'metrics');
+    const unsubMetrics = onSnapshot(metricsDocRef, (snap) => {
+      if (snap.exists()) {
+        const data = snap.data();
+        if (data && Array.isArray(data.metrics)) {
+          setMetrics(data.metrics);
+        } else {
+          setMetrics(DEFAULT_METRICS);
+        }
+      } else {
+        setMetrics(DEFAULT_METRICS);
+      }
+    }, () => {
+      setMetrics(DEFAULT_METRICS);
+    });
 
     // Fetch Todos inside room sandbox
     const todosQuery = query(
@@ -109,29 +137,41 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
         ...doc.data()
       }));
       setTodos(todosData);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, `rooms/${roomId}/users/${user.uid}/todos`));
+    }, (error) => {
+      console.warn("Error listening to todos:", error);
+    });
 
     // Fetch Today's Stats inside room sandbox
     const statsDocRef = doc(db, 'rooms', roomId, 'users', user.uid, 'dailyStats', currentDayStr);
     const unsubStats = onSnapshot(statsDocRef, (snap) => {
       if (snap.exists()) {
-        const data = snap.data();
-        setFlashcardsRevision(data.flashcardsRevision || 0);
-        setPracticeQuestions(data.practiceQuestions || 0);
-        setStudyHours(data.studyHours || 0);
-        setTestMaxMarks(data.testMaxMarks !== undefined ? data.testMaxMarks : '');
-        setTestObtainedMarks(data.testObtainedMarks !== undefined ? data.testObtainedMarks : '');
+        const serverData = snap.data();
+        setStatsRecord((prev) => {
+          if (focusedFieldRef.current) {
+            return {
+              ...serverData,
+              [focusedFieldRef.current]: prev[focusedFieldRef.current]
+            };
+          }
+          return serverData;
+        });
       } else {
-        setFlashcardsRevision(0);
-        setPracticeQuestions(0);
-        setStudyHours(0);
-        setTestMaxMarks('');
-        setTestObtainedMarks('');
+        setStatsRecord((prev) => {
+          if (focusedFieldRef.current) {
+            return {
+              [focusedFieldRef.current]: prev[focusedFieldRef.current]
+            };
+          }
+          return {};
+        });
       }
+    }, (error) => {
+      console.warn("Error listening to daily stats:", error);
     });
 
     return () => {
       unsubProfile();
+      unsubMetrics();
       unsubscribeTodos();
       unsubStats();
     };
@@ -156,28 +196,17 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
     return todo.dueDate;
   };
 
-  const strictlyTodayTodos = activeTodos.filter(t => getEffectiveDueDate(t) === 'today');
+  const strictlyTodayTodos = activeTodos.filter(t => {
+    const effective = getEffectiveDueDate(t);
+    return effective === 'today' || effective === 'overdue';
+  });
   const strictlyTodayCompleted = strictlyTodayTodos.filter(t => t.completed).length;
   const strictlyTodayTotal = strictlyTodayTodos.length;
   const strictlyTodayProgress = strictlyTodayTotal > 0 ? (strictlyTodayCompleted / strictlyTodayTotal) * 100 : 0;
 
-  const calculatePoints = (
-    flashcards: number | string = flashcardsRevision, 
-    qs: number | string = practiceQuestions, 
-    hrs: number | string = studyHours,
-    tCompleted: number = strictlyTodayCompleted,
-    tTotal: number = strictlyTodayTotal,
-    tMaxMarks: number | string = testMaxMarks,
-    tObtainedMarks: number | string = testObtainedMarks
-  ) => {
+  const calculatePoints = (currentStats = statsRecord) => {
     const isSundayDate = currentDate.getDay() === 0;
 
-    const flashcardsCards = parseInt(flashcards.toString()) || 0;
-    const practiceQs = parseInt(qs.toString()) || 0;
-    const studyHrs = parseFloat(hrs.toString()) || 0;
-    const maxM = parseFloat(tMaxMarks.toString()) || 0;
-    const obtM = parseFloat(tObtainedMarks.toString()) || 0;
-    
     const getDiminishedPoints = (val: number, standard: number, elite: number, baseWeight: number, maxWeight: number) => {
       if (val <= 0) return 0;
       if (val <= standard) return (val / standard) * baseWeight;
@@ -192,48 +221,81 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
     if (isSundayDate) {
       // Sunday-only priority system logic:
       // 1. Test Marks percentage: Max 40 points
-      // 2. Todos: Max 30 points
-      // 3. Flashcards: Max 15 points (base 7.5, max 15)
-      // 4. Practice Qs: Max 7.5 points (base 3.75, max 7.5)
-      // 5. Study Hours: Max 7.5 points (base 3.75, max 7.5)
+      // 2. Todos: Max dynamic weight (default 30 if not found, halved from weekdays usually but user wants management)
+      // 3. Dynamic Metrics: Weights are halved for Sunday
+      const maxM = parseFloat(currentStats.testMaxMarks?.toString() || '0') || 0;
+      const obtM = parseFloat(currentStats.testObtainedMarks?.toString() || '0') || 0;
       const testPercent = maxM > 0 ? (Math.min(obtM, maxM) / maxM) * 100 : 0;
       const testScore = (testPercent / 100) * 40;
 
-      const taskScore = tTotal > 0 ? (tCompleted / tTotal) * 30 : 0;
+      const tasksMetric = metrics.find(m => m.id === 'tasks');
+      const tasksWeight = tasksMetric ? tasksMetric.weight / 2 : 30; // Half task weight on Sunday
+      const taskScore = strictlyTodayTotal > 0 ? (strictlyTodayCompleted / strictlyTodayTotal) * tasksWeight : 0;
 
-      const s_flashcards = getDiminishedPoints(flashcardsCards, 70, 150, 7.5, 15);
-      const s_qs = getDiminishedPoints(practiceQs, 50, 150, 3.75, 7.5);
-      const s_hrs = getDiminishedPoints(studyHrs, 7, 13, 3.75, 7.5);
-
-      const total = Math.round(testScore + taskScore + s_flashcards + s_qs + s_hrs);
-      return {
-        total,
-        breakdown: {
-          test: Math.round(testScore),
-          tasks: Math.round(taskScore),
-          flashcards: Math.round(s_flashcards),
-          questions: Math.round(s_qs),
-          hours: Math.round(s_hrs)
-        }
+      let customTotal = testScore + taskScore;
+      const customBreakdown: Record<string, number> = {
+        test: Math.round(testScore),
+        tasks: Math.round(taskScore)
       };
-    } else {
-      // Rest of the days basic logic kept exactly as it is right now
-      const taskScore = tTotal > 0 ? (tCompleted / tTotal) * 40 : 0;
 
-      const s_flashcards = getDiminishedPoints(flashcardsCards, 70, 150, 15, 30);
-      const s_qs = getDiminishedPoints(practiceQs, 50, 150, 7.5, 15);
-      const s_hrs = getDiminishedPoints(studyHrs, 7, 13, 7.5, 15);
-      
-      const total = Math.round(taskScore + s_flashcards + s_qs + s_hrs);
-      return {
-        total,
-        breakdown: {
-          test: 0,
-          tasks: Math.round(taskScore),
-          flashcards: Math.round(s_flashcards),
-          questions: Math.round(s_qs),
-          hours: Math.round(s_hrs)
+      metrics.forEach((metric) => {
+        if (metric.id === 'tasks') return; // Handled separately above
+        const val = currentStats[metric.id];
+        if (metric.type === 'boolean') {
+          const isDone = val === true || val === 'true';
+          const score = isDone ? metric.weight / 2 : 0;
+          customTotal += score;
+          customBreakdown[metric.id] = score;
+        } else {
+          const numVal = parseFloat(val?.toString() || '0') || 0;
+          const standardVal = metric.standard || 50;
+          const eliteVal = metric.elite || 150;
+          const maxWeight = metric.weight / 2;
+          const baseWeight = maxWeight / 2;
+
+          const score = getDiminishedPoints(numVal, standardVal, eliteVal, baseWeight, maxWeight);
+          customTotal += score;
+          customBreakdown[metric.id] = Math.round(score);
         }
+      });
+
+      return { total: Math.round(customTotal), breakdown: customBreakdown };
+    } else {
+      // Weekdays basic logic with dynamic metrics and weights
+      const tasksMetric = metrics.find(m => m.id === 'tasks');
+      const tasksWeight = tasksMetric ? tasksMetric.weight : 40;
+      const taskScore = strictlyTodayTotal > 0 ? (strictlyTodayCompleted / strictlyTodayTotal) * tasksWeight : 0;
+
+      let customTotal = taskScore;
+      const customBreakdown: Record<string, number> = {
+        tasks: Math.round(taskScore)
+      };
+
+      metrics.forEach((metric) => {
+        if (metric.id === 'tasks') return;
+        const val = currentStats[metric.id];
+        
+        if (metric.type === 'boolean') {
+          const isDone = val === true || val === 'true';
+          const score = isDone ? metric.weight : 0;
+          customTotal += score;
+          customBreakdown[metric.id] = score;
+        } else {
+          const numVal = parseFloat(val?.toString() || '0') || 0;
+          const standardVal = metric.standard || 50;
+          const eliteVal = metric.elite || 150;
+          const maxWeight = metric.weight;
+          const baseWeight = maxWeight / 2;
+
+          const score = getDiminishedPoints(numVal, standardVal, eliteVal, baseWeight, maxWeight);
+          customTotal += score;
+          customBreakdown[metric.id] = Math.round(score);
+        }
+      });
+
+      return {
+        total: Math.round(customTotal),
+        breakdown: customBreakdown
       };
     }
   };
@@ -242,48 +304,44 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
 
   // Auto-sync stats to leaderboard
   useEffect(() => {
-    const isSundayDate = currentDate.getDay() === 0;
-    const hasNoActivity = strictlyTodayTotal === 0 && 
-                          parseInt(flashcardsRevision.toString()) === 0 && 
-                          parseInt(practiceQuestions.toString()) === 0 && 
-                          parseFloat(studyHours.toString()) === 0 &&
-                          (!isSundayDate || (parseInt(testMaxMarks.toString()) === 0 && parseInt(testObtainedMarks.toString()) === 0));
-
-    if (!user || isImpersonating || hasNoActivity) return;
+    if (!user || isImpersonating) return;
+    if (!isLocalUpdate.current) return;
 
     const timer = setTimeout(() => {
-      handleSaveStats();
+      handleSaveStats(statsRecord, true); // true means background save
     }, 2000); // Debounce for 2 seconds
 
     return () => clearTimeout(timer);
   }, [
     strictlyTodayCompleted, 
     strictlyTodayTotal, 
-    flashcardsRevision, 
-    practiceQuestions, 
-    studyHours,
-    testMaxMarks,
-    testObtainedMarks,
+    statsRecord,
     user?.uid
   ]);
 
-  const handleSaveStats = async () => {
-    if (!user || isImpersonating) return;
-    setIsSavingStats(true);
+  const handleSaveStats = async (updatedRecord = statsRecord, isBackground = false) => {
+    if (!user || isImpersonating || !roomId) return;
+    isLocalUpdate.current = false; // Reset local update flag upon saving
+    
+    if (isBackground) setIsBackgroundSaving(true);
+    else setIsSavingStats(true);
 
-    const scoreData = calculatePoints();
+    const scoreData = calculatePoints(updatedRecord);
     const isSundayDate = currentDate.getDay() === 0;
 
-    const statsData = {
-      flashcardsRevision: Math.max(0, parseInt(flashcardsRevision.toString()) || 0),
-      practiceQuestions: Math.max(0, parseInt(practiceQuestions.toString()) || 0),
-      studyHours: Math.max(0, parseFloat(studyHours.toString()) || 0),
-      ...(isSundayDate && {
-        testMaxMarks: Math.max(0, parseFloat(testMaxMarks.toString()) || 0),
-        testObtainedMarks: Math.max(0, parseFloat(testObtainedMarks.toString()) || 0),
-      }),
+    const flashcardsVal = parseInt(updatedRecord.flashcardsRevision?.toString() || '0') || 0;
+    const practiceVal = parseInt(updatedRecord.practiceQuestions?.toString() || '0') || 0;
+    const studyVal = parseFloat(updatedRecord.studyHours?.toString() || '0') || 0;
+
+    const statsData: Record<string, any> = {
+      ...updatedRecord,
+      flashcardsRevision: flashcardsVal,
+      practiceQuestions: practiceVal,
+      studyHours: studyVal,
       dailyPointScore: scoreData.total,
       scoreBreakdown: scoreData.breakdown,
+      tasksCompleted: strictlyTodayCompleted,
+      tasksTotal: strictlyTodayTotal,
       updatedAt: serverTimestamp(),
       date: currentDayStr,
       userDisplayName: profile?.displayName || user.displayName || 'Unknown User',
@@ -291,27 +349,48 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
       userId: user.uid
     };
 
+    // Sanitize Sunday test marks if present to satisfy firestore type requirements
+    if ('testMaxMarks' in statsData) {
+      if (statsData.testMaxMarks === null || statsData.testMaxMarks === '') {
+        delete statsData.testMaxMarks;
+      } else {
+        const parsed = parseFloat(statsData.testMaxMarks.toString());
+        if (isNaN(parsed)) {
+          delete statsData.testMaxMarks;
+        } else {
+          statsData.testMaxMarks = parsed;
+        }
+      }
+    }
+
+    if ('testObtainedMarks' in statsData) {
+      if (statsData.testObtainedMarks === null || statsData.testObtainedMarks === '') {
+        delete statsData.testObtainedMarks;
+      } else {
+        const parsed = parseFloat(statsData.testObtainedMarks.toString());
+        if (isNaN(parsed)) {
+          delete statsData.testObtainedMarks;
+        } else {
+          statsData.testObtainedMarks = parsed;
+        }
+      }
+    }
+
     try {
-      // Create a predictable document ID for global stats: userId_date
       const globalStatId = `${user.uid}_${currentDayStr}`;
       const userPath = `rooms/${roomId}/users/${user.uid}/dailyStats/${currentDayStr}`;
       const globalPath = `rooms/${roomId}/globalDailyStats/${globalStatId}`;
       
-      // Update local user stats (subcollection)
-      try {
-        await setDoc(doc(db, userPath), statsData, { merge: true });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, userPath);
-      }
-      
-      // Update global stats (leaderboard collection)
-      try {
-        await setDoc(doc(db, globalPath), statsData, { merge: true });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, globalPath);
+      await setDoc(doc(db, userPath), statsData, { merge: true });
+      await setDoc(doc(db, globalPath), statsData, { merge: true });
+    } catch (err) {
+      console.error("Error saving daily stats:", err);
+      if (!isBackground) {
+        handleFirestoreError(err, OperationType.WRITE, `rooms/${roomId}/users/${user.uid}/dailyStats/${currentDayStr}`);
       }
     } finally {
       setIsSavingStats(false);
+      setIsBackgroundSaving(false);
     }
   };
 
@@ -327,6 +406,7 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
     if (!user || !newTodoText.trim() || isImpersonating || !roomId) return;
 
     try {
+      isLocalUpdate.current = true;
       await addDoc(collection(db, `rooms/${roomId}/users/${user.uid}/todos`), {
         text: newTodoText,
         completed: false,
@@ -343,6 +423,7 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
   const handleToggleTodo = async (todoId: string, completed: boolean) => {
     if (!user || isImpersonating || !roomId) return;
     try {
+      isLocalUpdate.current = true;
       if (!completed) {
         soundService.play(SOUNDS.SUCCESS);
       }
@@ -358,6 +439,7 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
   const handleDeleteTodo = async (todoId: string) => {
     if (!user || isImpersonating || !roomId) return;
     try {
+      isLocalUpdate.current = true;
       await deleteDoc(doc(db, `rooms/${roomId}/users/${user.uid}/todos`, todoId));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `rooms/${roomId}/users/${user.uid}/todos/${todoId}`);
@@ -549,21 +631,27 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
                   
                   <div className="space-y-3">
                     {[
-                      ...(currentDate.getDay() === 0 ? [{ label: 'Test', score: currentScore.breakdown.test, max: 40 }] : []),
-                      { label: 'Tasks', score: currentScore.breakdown.tasks, max: currentDate.getDay() === 0 ? 30 : 40 },
-                      { label: 'Flashcards', score: currentScore.breakdown.flashcards, max: currentDate.getDay() === 0 ? 15 : 30 },
-                      { label: 'Questions', score: currentScore.breakdown.questions, max: currentDate.getDay() === 0 ? 7.5 : 15 },
-                      { label: 'Hours', score: currentScore.breakdown.hours, max: currentDate.getDay() === 0 ? 7.5 : 15 }
+                      ...(currentDate.getDay() === 0 ? [{ label: 'Sunday Test', score: currentScore.breakdown.test || 0, max: 40 }] : []),
+                      { label: 'Tasks Progress', score: currentScore.breakdown.tasks || 0, max: currentDate.getDay() === 0 ? 30 : 40 },
+                      ...metrics.map(m => {
+                        const mScore = currentScore.breakdown[m.id] || 0;
+                        const mMax = currentDate.getDay() === 0 ? m.weight / 2 : m.weight;
+                        return {
+                          label: m.displayName,
+                          score: mScore,
+                          max: mMax
+                        };
+                      })
                     ].map((item) => (
                       <div key={item.label} className="space-y-1">
-                        <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-widest">
+                        <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-widest text-[#FFFFFF]">
                           <span className="text-white/70">{item.label}</span>
                           <span>{item.score} / {item.max}</span>
                         </div>
                         <div className="h-1.5 w-full bg-black/20 rounded-full overflow-hidden">
                           <motion.div 
                             initial={{ width: 0 }}
-                            animate={{ width: `${(item.score / item.max) * 100}%` }}
+                            animate={{ width: `${item.max > 0 ? (item.score / item.max) * 100 : 0}%` }}
                             className="h-full bg-white"
                           />
                         </div>
@@ -597,8 +685,17 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
                         <input 
                           type="number" 
                           min="1"
-                          value={testMaxMarks}
-                          onChange={(e) => setTestMaxMarks(e.target.value)}
+                          value={statsRecord.testMaxMarks !== undefined && statsRecord.testMaxMarks !== 0 ? statsRecord.testMaxMarks : ''}
+                          onFocus={() => { focusedFieldRef.current = 'testMaxMarks'; }}
+                          onBlur={() => { focusedFieldRef.current = null; }}
+                          onChange={(e) => {
+                            isLocalUpdate.current = true;
+                            const val = e.target.value;
+                            setStatsRecord({
+                              ...statsRecord,
+                              testMaxMarks: val === '' ? 0 : Number(val)
+                            });
+                          }}
                           disabled={isImpersonating}
                           placeholder="e.g. 100"
                           className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] p-3 rounded-xl border border-transparent focus:border-[#5865F2] outline-none font-bold text-sm transition-all"
@@ -609,8 +706,17 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
                         <input 
                           type="number" 
                           min="0"
-                          value={testObtainedMarks}
-                          onChange={(e) => setTestObtainedMarks(e.target.value)}
+                          value={statsRecord.testObtainedMarks !== undefined && statsRecord.testObtainedMarks !== 0 ? statsRecord.testObtainedMarks : ''}
+                          onFocus={() => { focusedFieldRef.current = 'testObtainedMarks'; }}
+                          onBlur={() => { focusedFieldRef.current = null; }}
+                          onChange={(e) => {
+                            isLocalUpdate.current = true;
+                            const val = e.target.value;
+                            setStatsRecord({
+                              ...statsRecord,
+                              testObtainedMarks: val === '' ? 0 : Number(val)
+                            });
+                          }}
                           disabled={isImpersonating}
                           placeholder="e.g. 85"
                           className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] p-3 rounded-xl border border-transparent focus:border-[#5865F2] outline-none font-bold text-sm transition-all"
@@ -619,44 +725,62 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
                     </div>
                   )}
 
-                  <div className="space-y-1.5">
-                    <label className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-widest ml-1">Flashcards</label>
-                    <input 
-                      type="number" 
-                      min="0"
-                      value={flashcardsRevision}
-                      onChange={(e) => setFlashcardsRevision(e.target.value)}
-                      disabled={isImpersonating}
-                      className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] p-3 rounded-xl border border-transparent focus:border-[#5865F2] outline-none font-bold text-sm transition-all"
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-widest ml-1">Practice Qs</label>
-                    <input 
-                      type="number" 
-                      min="0"
-                      value={practiceQuestions}
-                      onChange={(e) => setPracticeQuestions(e.target.value)}
-                      disabled={isImpersonating}
-                      className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] p-3 rounded-xl border border-transparent focus:border-[#5865F2] outline-none font-bold text-sm transition-all"
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-widest ml-1">Study Hours</label>
-                    <input 
-                      type="number" 
-                      min="0"
-                      step="0.5"
-                      value={studyHours}
-                      onChange={(e) => setStudyHours(e.target.value)}
-                      disabled={isImpersonating}
-                      className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] p-3 rounded-xl border border-transparent focus:border-[#5865F2] outline-none font-bold text-sm transition-all"
-                    />
-                  </div>
+                  {metrics.filter(m => m.id !== 'tasks').map((m) => {
+                    const val = statsRecord[m.id];
+                    return (
+                      <div key={m.id} className="space-y-1.5">
+                        <label className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-widest ml-1">
+                          {m.displayName}
+                        </label>
+                        {m.type === 'boolean' ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              isLocalUpdate.current = true;
+                              const isTrue = val === true || val === 'true';
+                              setStatsRecord({
+                                ...statsRecord,
+                                [m.id]: !isTrue
+                              });
+                            }}
+                            disabled={isImpersonating}
+                            className={`w-full py-3 px-4 rounded-xl font-bold uppercase text-xs tracking-wider transition-all flex items-center justify-center gap-2 border ${
+                              val === true || val === 'true'
+                                ? 'bg-[#23A559]/20 text-[#23A559] border-[#23A559]/30'
+                                : 'bg-[var(--bg-tertiary)] text-[var(--text-muted)] border-transparent'
+                            }`}
+                          >
+                            {val === true || val === 'true' ? 'Completed' : 'Mark as Completed'}
+                          </button>
+                        ) : (
+                          <input 
+                            type="number" 
+                            min="0"
+                            step={m.id === 'studyHours' ? '0.5' : '1'}
+                            value={val !== undefined && val !== 0 ? val : ''}
+                            onFocus={() => { focusedFieldRef.current = m.id; }}
+                            onBlur={() => { focusedFieldRef.current = null; }}
+                            onChange={(e) => {
+                              isLocalUpdate.current = true;
+                              const valInput = e.target.value;
+                              setStatsRecord({
+                                ...statsRecord,
+                                [m.id]: valInput === '' ? 0 : Number(valInput)
+                              });
+                            }}
+                            disabled={isImpersonating}
+                            placeholder="0"
+                            className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] p-3 rounded-xl border border-transparent focus:border-[#5865F2] outline-none font-bold text-sm transition-all"
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+
                   <motion.button 
                     whileHover={!isImpersonating ? { scale: 1.02 } : {}}
                     whileTap={!isImpersonating ? { scale: 0.98 } : {}}
-                    onClick={handleSaveStats}
+                    onClick={() => handleSaveStats(statsRecord)}
                     disabled={isSavingStats || isImpersonating}
                     className="w-full bg-[#23A559] hover:bg-[#1C8B4C] text-white py-3 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all disabled:opacity-50 shadow-lg shadow-[#23A559]/10 flex items-center justify-center gap-2"
                   >

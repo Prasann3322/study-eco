@@ -8,6 +8,7 @@ import { auth, db } from '../../lib/firebase';
 import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { motion } from 'motion/react';
 import { LogIn, UserPlus, Mail, Lock, User as UserIcon } from 'lucide-react';
+import { ADMIN_EMAILS } from '../../lib/admin';
 
 export default function AuthPage() {
   const [isLogin, setIsLogin] = useState(true);
@@ -25,40 +26,122 @@ export default function AuthPage() {
     setLoading(true);
     setError('');
 
+    const isSuperAdminEmail = ADMIN_EMAILS.includes(email.trim().toLowerCase());
+    const cleanRoomId = roomId.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+
+    if (!cleanRoomId && (!isLogin || !isSuperAdminEmail)) {
+      setError('Room ID is required.');
+      setLoading(false);
+      return;
+    }
+
     try {
+      const roomRef = cleanRoomId ? doc(db, 'rooms', cleanRoomId) : null;
+      const roomSnap = roomRef ? await getDoc(roomRef) : null;
+
       if (isLogin) {
-        await signInWithEmailAndPassword(auth, email, password);
-      } else {
-        const cleanRoomId = roomId.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
-        if (!cleanRoomId) {
-          setError('Room ID is required.');
+        const { user } = await signInWithEmailAndPassword(auth, email, password);
+        const userRef = doc(db, 'users', user.uid);
+        const userSnap = await getDoc(userRef);
+        
+        const isUserSuperAdmin = ADMIN_EMAILS.includes(user.email || '');
+
+        if (!userSnap.exists() && !isUserSuperAdmin) {
+          await auth.signOut();
+          setError("Your account has been deleted by an administrator or does not exist. Please register (Sign Up) to use this application again.");
           setLoading(false);
           return;
         }
 
-        const roomRef = doc(db, 'rooms', cleanRoomId);
-        const roomSnap = await getDoc(roomRef);
+        let userRole = 'user';
+        if (userSnap.exists()) {
+          userRole = userSnap.data().role || 'user';
+        }
 
+        if (userRole !== 'admin' && !isUserSuperAdmin && (!roomSnap || !roomSnap.exists())) {
+          setError(`Room ID "${cleanRoomId}" does not exist. Please check with your workspace administrator.`);
+          setLoading(false);
+          return;
+        }
+
+        if (userRole === 'admin' && roomRef && !roomSnap?.exists()) {
+          await setDoc(roomRef, {
+            id: cleanRoomId,
+            ownerId: user.uid,
+            createdAt: serverTimestamp()
+          });
+        }
+
+        if (cleanRoomId) {
+          await setDoc(userRef, {
+            roomId: cleanRoomId
+          }, { merge: true });
+        } else if (isUserSuperAdmin) {
+          const existingRoom = userSnap.exists() ? userSnap.data().roomId : null;
+          if (!existingRoom) {
+            await setDoc(userRef, {
+              roomId: 'global'
+            }, { merge: true });
+          }
+        }
+      } else {
+        localStorage.setItem('isRegistering', 'true');
         if (role === 'admin') {
           if (roomSnap.exists()) {
-            const sug1 = `${cleanRoomId}-${Math.floor(1000 + Math.random() * 9000)}`;
-            const nameSug = displayName.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
-            const sug2 = nameSug ? `${cleanRoomId}-${nameSug}` : `${cleanRoomId}-studio`;
-            const sug3 = `${cleanRoomId}-room`;
+            const namePart = displayName.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+            const sug1 = namePart ? `${cleanRoomId}-by-${namePart}` : `${cleanRoomId}-${Math.floor(100 + Math.random() * 900)}`;
+            const sug2 = namePart ? `${namePart}-${cleanRoomId}` : `${cleanRoomId}-studio`;
+            const sug3 = namePart ? `${namePart}-room` : `${cleanRoomId}-room-${Math.floor(10 + Math.random() * 90)}`;
             setRoomIdSuggestions([sug1, sug2, sug3]);
-            setError(`Room ID "${cleanRoomId}" is already registered. Try one of these suggestions or enter a different Room ID.`);
+            setError(`Room ID "${cleanRoomId}" is already taken. Please create the room with a different Room ID. Here are some suggestions related to your name that are not taken:`);
+            localStorage.removeItem('isRegistering');
             setLoading(false);
             return;
           }
         } else {
           if (!roomSnap.exists()) {
             setError(`Room ID "${cleanRoomId}" does not exist. Please verify with your workspace administrator.`);
+            localStorage.removeItem('isRegistering');
             setLoading(false);
             return;
           }
         }
 
-        const { user } = await createUserWithEmailAndPassword(auth, email, password);
+        let user;
+        try {
+          const signUpRes = await createUserWithEmailAndPassword(auth, email, password);
+          user = signUpRes.user;
+        } catch (signUpErr: any) {
+          if (signUpErr.code === 'auth/email-already-in-use') {
+            try {
+              // Verify the user's password and check if they are a deleted account with leftover Auth entries
+              const signInRes = await signInWithEmailAndPassword(auth, email, password);
+              const userRef = doc(db, 'users', signInRes.user.uid);
+              const userSnap = await getDoc(userRef);
+
+              if (!userSnap.exists()) {
+                // If their Firestore profile does not exist, they have been deleted.
+                // Delete their orphaned Firebase Auth record so they can register completely fresh with a new UID!
+                await signInRes.user.delete();
+                
+                // Now sign them up cleanly — this creates a brand new auth account with a brand-new, clean UID!
+                const freshSignUpRes = await createUserWithEmailAndPassword(auth, email, password);
+                user = freshSignUpRes.user;
+              } else {
+                // The profile is active and exists, so we don't allow duplicate registrations.
+                throw new Error('This email address is already in use. If it belongs to you, please log in via the "ALREADY REGISTERED? LOG IN" link at the bottom or supply the correct password.');
+              }
+            } catch (signInErr: any) {
+              if (signInErr.message && signInErr.message.includes('already in use')) {
+                throw signInErr;
+              }
+              throw new Error('This email address is already in use. If it belongs to you, please log in via the "ALREADY REGISTERED? LOG IN" link at the bottom or supply the correct password.');
+            }
+          } else {
+            throw signUpErr;
+          }
+        }
+
         await updateProfile(user, {
           displayName: displayName,
           photoURL: `https://api.dicebear.com/7.x/avataaars/svg?seed=${user.uid}`
@@ -80,28 +163,32 @@ export default function AuthPage() {
           status: 'online',
           lastSeen: serverTimestamp(),
           role: role,
-          roomId: cleanRoomId
+          roomId: cleanRoomId,
+          adminRoomId: role === 'admin' ? cleanRoomId : null
         });
+        localStorage.removeItem('isRegistering');
       }
     } catch (err: any) {
       setError(err.message);
+      localStorage.removeItem('isRegistering');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-[#0F1115] bg-radial-gradient flex items-center justify-center p-4 relative overflow-hidden">
+    <div className="min-h-screen bg-[#0F1115] bg-radial-gradient relative overflow-y-auto custom-scrollbar-hidden">
       {/* Decorative Blur Spheres */}
       <div className="absolute top-[-10%] left-[-10%] w-[350px] h-[350px] bg-[#5865F2]/20 rounded-full blur-[100px] pointer-events-none" />
       <div className="absolute bottom-[-10%] right-[-10%] w-[350px] h-[350px] bg-[#23A559]/15 rounded-full blur-[100px] pointer-events-none" />
 
-      <motion.div 
-        initial={{ opacity: 0, y: 30 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ type: "spring", duration: 0.8 }}
-        className="w-full max-w-[460px] bg-[#1E2024]/90 backdrop-blur-md p-6 md:p-10 rounded-2xl shadow-[0_20px_50px_rgba(0,0,0,0.6)] border border-[#2F3136] relative z-10"
-      >
+      <div className="min-h-screen w-full flex items-center justify-center p-4">
+        <motion.div 
+          initial={{ opacity: 0, y: 30 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ type: "spring", duration: 0.8 }}
+          className="w-full max-w-[460px] bg-[#1E2024]/90 backdrop-blur-md p-6 md:p-10 rounded-2xl shadow-[0_20px_50px_rgba(0,0,0,0.6)] border border-[#2F3136] relative z-10 my-auto"
+        >
         <div className="text-center mb-8">
           <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-[#5865F2]/10 border border-[#5865F2]/30 mb-4 shadow-[0_0_15px_rgba(88,101,242,0.2)]">
             <LogIn className="w-6 h-6 text-[#5865F2]" />
@@ -115,7 +202,7 @@ export default function AuthPage() {
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-6">
-          {!isLogin && (
+          {!isLogin ? (
             <div className="space-y-4 animate-in fade-in duration-300">
               {/* Dual-Role Registration Layout (Admin vs. User) */}
               <div>
@@ -155,7 +242,7 @@ export default function AuthPage() {
                 </div>
               </div>
 
-              {/* Room ID configuration */}
+              {/* Room ID configuration for sign up */}
               <div>
                 <label className="block text-[10px] font-black text-[#949BA4] uppercase mb-2 tracking-widest">
                   {role === 'admin' ? 'Desired Room ID' : 'Target Room ID'}
@@ -174,7 +261,7 @@ export default function AuthPage() {
                 />
                 {roomIdSuggestions.length > 0 && (
                   <div className="mt-2 p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl text-xs text-white">
-                    <span className="font-extrabold text-amber-500 block mb-1.5 uppercase tracking-wider text-[10px]">Room ID matches existing room:</span>
+                    <span className="font-extrabold text-amber-500 block mb-1.5 uppercase tracking-wider text-[10px]">Room Suggestions:</span>
                     <div className="flex flex-wrap gap-2 mt-1">
                       {roomIdSuggestions.map((sug) => (
                         <button
@@ -189,6 +276,27 @@ export default function AuthPage() {
                     </div>
                   </div>
                 )}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4 animate-in fade-in duration-300">
+              {/* Room ID configuration for login */}
+              <div>
+                <label className="block text-[10px] font-black text-[#949BA4] uppercase mb-2 tracking-widest">
+                  Target Room ID {ADMIN_EMAILS.includes(email.trim().toLowerCase()) ? '(Optional)' : ''}
+                </label>
+                <input 
+                  type="text" 
+                  value={roomId}
+                  onChange={(e) => {
+                    setRoomId(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''));
+                    setRoomIdSuggestions([]);
+                    setError('');
+                  }}
+                  placeholder={ADMIN_EMAILS.includes(email.trim().toLowerCase()) ? "Optional for Super Admin" : "Enter your Room ID"}
+                  className="w-full bg-[#111214] text-white p-3 rounded-xl outline-none focus:border-[#5865F2] transition-colors border border-[#2F3136] font-mono text-xs tracking-wider"
+                  required={!ADMIN_EMAILS.includes(email.trim().toLowerCase())}
+                />
               </div>
             </div>
           )}
@@ -261,5 +369,6 @@ export default function AuthPage() {
         </div>
       </motion.div>
     </div>
+  </div>
   );
 }

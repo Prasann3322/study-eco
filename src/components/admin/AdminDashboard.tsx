@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { db } from '../../lib/firebase';
 import { collection, query, getDocs, limit, orderBy, where } from 'firebase/firestore';
+import { format } from 'date-fns';
 import { 
   Users, 
   CheckCircle2, 
@@ -23,11 +24,12 @@ import {
   Area
 } from 'recharts';
 import { useAuth } from '../../context/AuthContext';
+import { ADMIN_EMAILS } from '../../lib/admin';
 
 export default function AdminDashboard() {
   const [stats, setStats] = useState({
     totalUsers: 0,
-    totalTasks: 0,
+    todayTasks: 0,
     totalMessages: 0,
     activeToday: 0
   });
@@ -43,12 +45,25 @@ export default function AdminDashboard() {
         return;
       }
       try {
-        // Query users belong to this admin's room
-        const usersSnap = await getDocs(query(collection(db, 'users'), where('roomId', '==', roomId)));
-        const allRoomUsers = usersSnap.docs.map(doc => ({ id: doc.id, ...doc.data() as any }));
+        let allRoomUsers: any[] = [];
+        
+        if (roomId === 'global') {
+          // For global room, fetch all users and filter for those explicitly global or with no roomId
+          const allSnap = await getDocs(collection(db, 'users'));
+          allRoomUsers = allSnap.docs
+            .map(doc => ({ id: doc.id, ...doc.data() as any }))
+            .filter((u: any) => !u.roomId || u.roomId === 'global');
+        } else {
+          // For specific rooms, use strict roomId query
+          const usersSnap = await getDocs(query(collection(db, 'users'), where('roomId', '==', roomId)));
+          allRoomUsers = usersSnap.docs.map(doc => ({ id: doc.id, ...doc.data() as any }));
+        }
+
+        const regularUsers = allRoomUsers.filter(u => !ADMIN_EMAILS.includes(u.email) && u.role !== 'admin');
+        const regularUserIds = regularUsers.map(u => u.id);
 
         // Sort room users in memory by lastSeen desc for recent login block
-        const sortedRoomUsers = [...allRoomUsers].sort((a, b) => {
+        const sortedRoomUsers = [...regularUsers].sort((a, b) => {
           const aTime = a.lastSeen?.toDate ? a.lastSeen.toDate().getTime() : (a.lastSeen ? new Date(a.lastSeen).getTime() : 0);
           const bTime = b.lastSeen?.toDate ? b.lastSeen.toDate().getTime() : (b.lastSeen ? new Date(b.lastSeen).getTime() : 0);
           return bTime - aTime;
@@ -66,20 +81,39 @@ export default function AdminDashboard() {
 
         // Fetch room-specific globalDailyStats to get task completion and chart data
         const statsSnap = await getDocs(collection(db, 'rooms', roomId, 'globalDailyStats'));
-        let totalTasks = 0;
+        let todayTasks = 0;
+        const todayStr = format(new Date(), 'yyyy-MM-dd');
         const dailyDataMap = new Map();
 
         statsSnap.docs.forEach(doc => {
           const data = doc.data();
-          totalTasks += data.scoreBreakdown?.tasks || 0;
-          
-          if (data.date) {
-            const dateObj = new Date(data.date);
-            const dayName = dateObj.toLocaleDateString('en-US', { weekday: 'short' });
-            const current = dailyDataMap.get(dayName) || { users: 0, tasks: 0 };
-            current.users += 1;
-            current.tasks += data.scoreBreakdown?.tasks || 0;
-            dailyDataMap.set(dayName, current);
+          if (regularUserIds.includes(data.userId)) {
+            // Calculate task count with fallback for older documents
+            let taskCount = 0;
+            if (data.tasksCompleted !== undefined) {
+              taskCount = data.tasksCompleted;
+            } else if (data.scoreBreakdown?.tasks !== undefined) {
+              // Estimate count from points if count field is missing
+              // Default weight is 40 for weekdays, 30 for Sunday (best effort)
+              const weight = new Date(data.date).getDay() === 0 ? 30 : 40;
+              taskCount = Math.round((data.scoreBreakdown.tasks / weight) * 100) / 100;
+              // If it's a small number like 0.5, it's at least 1 task attempted
+              if (taskCount > 0 && taskCount < 1) taskCount = 1;
+              else taskCount = Math.round(taskCount);
+            }
+            
+            if (data.date === todayStr) {
+              todayTasks += taskCount;
+            }
+            
+            if (data.date) {
+              const dateObj = new Date(data.date);
+              const dayName = dateObj.toLocaleDateString('en-US', { weekday: 'short' });
+              const current = dailyDataMap.get(dayName) || { users: 0, tasks: 0 };
+              current.users += 1;
+              current.tasks += taskCount;
+              dailyDataMap.set(dayName, current);
+            }
           }
         });
 
@@ -96,10 +130,10 @@ export default function AdminDashboard() {
         setChartData(orderedChartData);
 
         setStats({
-          totalUsers: allRoomUsers.length,
-          totalTasks: totalTasks,
+          totalUsers: regularUsers.length,
+          todayTasks: todayTasks,
           totalMessages: totalMessages,
-          activeToday: allRoomUsers.filter(user => {
+          activeToday: regularUsers.filter(user => {
             const lastSeen = user.lastSeen?.toDate ? user.lastSeen.toDate() : (user.lastSeen ? new Date(user.lastSeen) : null);
             return lastSeen && new Date().getTime() - lastSeen.getTime() < 24 * 60 * 60 * 1000;
           }).length
@@ -151,8 +185,8 @@ export default function AdminDashboard() {
         <StatCard 
           icon={<TrendingUp className="w-5 h-5 md:w-6 md:h-6 text-[#D97706]" />}
           label="Daily Tasks"
-          value={stats.totalTasks.toLocaleString()}
-          trend="Total"
+          value={stats.todayTasks.toLocaleString()}
+          trend="Today"
         />
       </div>
 
@@ -218,12 +252,13 @@ export default function AdminDashboard() {
 function StatCard({ icon, label, value, trend }: { icon: React.ReactNode, label: string, value: string, trend: string }) {
   const isPositive = trend.startsWith('+') || (trend.endsWith('%') && trend !== '0%');
   const isLive = trend === 'Live';
+  const isToday = trend === 'Today';
   const isTotal = trend === 'Total';
 
   let badgeColor = 'bg-[var(--bg-modifier-hover)] text-[var(--text-muted)]';
   if (isPositive || isLive) {
     badgeColor = 'bg-[#23A559]/20 text-[#23A559]';
-  } else if (isTotal) {
+  } else if (isTotal || isToday) {
     badgeColor = 'bg-[#5865F2]/20 text-[#5865F2]';
   }
 

@@ -12,17 +12,20 @@ import DiscordLayout from './components/layout/DiscordLayout';
 import ProfilePage from './components/profile/ProfilePage';
 import AdminLayout from './components/admin/AdminLayout';
 import AdminDashboard from './components/admin/AdminDashboard';
+import MetricsManager from './components/admin/MetricsManager';
 import UserManagement from './components/admin/UserManagement';
 import UserDetail from './components/admin/UserDetail';
 import GlobalMonitoring from './components/admin/GlobalMonitoring';
 import AnnouncementManager from './components/admin/AnnouncementManager';
+import FeedbackTerminal from './components/admin/FeedbackTerminal';
+import GlobalUserRegistry from './components/admin/GlobalUserRegistry';
 import Leaderboard from './components/leaderboard/Leaderboard';
 import { Loader2 } from 'lucide-react';
 import { NotificationProvider } from './context/NotificationContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 
 function AppContent() {
-  const { user, isAdmin, loading, impersonatedUser } = useAuth();
+  const { user, isAdmin, isSuperAdmin, loading, impersonatedUser } = useAuth();
 
   // Presence Heartbeat & Visibility Listeners
   useEffect(() => {
@@ -95,6 +98,8 @@ function AppContent() {
           document.documentElement.classList.remove('light');
         }
       }
+    }, (err) => {
+      console.warn('[App] Theme syncing permission error:', err);
     });
 
     return () => unsubscribeTheme();
@@ -140,7 +145,7 @@ function AppContent() {
         path="/profile" 
         element={
           user 
-            ? (isAdmin && !impersonatedUser ? <Navigate to="/admin" replace /> : <ProfilePage />)
+            ? <ProfilePage />
             : <Navigate to="/login" />
         } 
       />
@@ -151,6 +156,14 @@ function AppContent() {
         element={
           user && isAdmin 
             ? <AdminLayout><AdminDashboard /></AdminLayout> 
+            : <Navigate to="/login" />
+        } 
+      />
+      <Route 
+        path="/admin/metrics" 
+        element={
+          user && isAdmin 
+            ? <AdminLayout><MetricsManager /></AdminLayout> 
             : <Navigate to="/login" />
         } 
       />
@@ -184,6 +197,22 @@ function AppContent() {
           user && isAdmin 
             ? <AdminLayout><GlobalMonitoring /></AdminLayout> 
             : <Navigate to="/login" />
+        } 
+      />
+      <Route 
+        path="/admin/feedbacks" 
+        element={
+          user && isSuperAdmin
+            ? <AdminLayout><FeedbackTerminal /></AdminLayout> 
+            : <Navigate to="/admin" />
+        } 
+      />
+      <Route 
+        path="/admin/registry" 
+        element={
+          user && isSuperAdmin
+            ? <AdminLayout><GlobalUserRegistry /></AdminLayout> 
+            : <Navigate to="/admin" />
         } 
       />
       <Route 

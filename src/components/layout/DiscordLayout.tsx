@@ -3,14 +3,14 @@ import Sidebar from '../chat/Sidebar';
 import ChatArea from '../chat/ChatArea';
 import GeminiAssistant from '../chat/GeminiAssistant';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { auth, db } from '../../lib/firebase';
+import { auth, db, forceReconnect } from '../../lib/firebase';
 import { collection, onSnapshot, query, orderBy, addDoc, serverTimestamp, doc, where } from 'firebase/firestore';
 import { Channel, Message } from '../../types';
 import AnnouncementsView from '../AnnouncementsView';
 import Leaderboard from '../leaderboard/Leaderboard';
 import TodayTargetView from '../TodayTargetView';
 import { isToday, startOfDay, format } from 'date-fns';
-import { Menu, Sparkles, User as UserIcon, Megaphone, Trophy, X, MessageSquare, UserCircle, LayoutDashboard, ChevronRight, Clock, Target, Zap, LogOut, ShieldAlert } from 'lucide-react';
+import { Menu, Sparkles, User as UserIcon, Megaphone, Trophy, X, MessageSquare, UserCircle, LayoutDashboard, ChevronRight, Clock, Target, Zap, LogOut, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { ArcheryTarget } from '../Icons';
 import { motion, AnimatePresence } from 'motion/react';
 import { useNotificationContext } from '../../context/NotificationContext';
@@ -64,7 +64,7 @@ export default function DiscordLayout() {
     registerNavigate,
     unreadCounts
   } = useNotificationContext();
-  const { user: authUser, impersonatedUser, impersonate, roomId } = useAuth();
+  const { user: authUser, impersonatedUser, impersonate, roomId, isAdmin } = useAuth();
   
   // Effective User: If admin is impersonating, use the impersonated user's ID for data fetching
   const user = impersonatedUser || authUser;
@@ -80,6 +80,25 @@ export default function DiscordLayout() {
   const [isAnnouncementsOpen, setIsAnnouncementsOpen] = useState(false);
   const [isLeaderboardOpen, setIsLeaderboardOpen] = useState(false);
   const [isTodayTargetOpen, setIsTodayTargetOpen] = useState(false);
+  const [isOffline, setIsOffline] = useState(false);
+
+  useEffect(() => {
+    // Basic connectivity monitoring
+    const handleOffline = () => setIsOffline(true);
+    const handleOnline = () => setIsOffline(false);
+    
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setIsOffline(true);
+    }
+    
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, []);
 
   // Compute total unread messages across all channels, ignoring the current one if active
   const totalUnreadMessages = Object.entries(unreadCounts).reduce((total, [cid, count]) => {
@@ -96,43 +115,67 @@ export default function DiscordLayout() {
 
   useEffect(() => {
     if (!user || !roomId) return;
-    const unsub = onSnapshot(doc(db, 'users', user.uid), (snap) => {
-      if (snap.exists()) {
-        setProfile(snap.data());
+    const unsub = onSnapshot(
+      doc(db, 'users', user.uid),
+      (snap) => {
+        if (snap.exists()) {
+          setProfile(snap.data());
+        }
+      },
+      (err) => {
+        console.warn('[DiscordLayout] Profile subscription permission warning/error:', err);
       }
-    });
+    );
 
     // Listen to todos under room structure
     const todosQ = query(collection(db, 'rooms', roomId, 'users', user.uid, 'todos'));
-    const unsubTodos = onSnapshot(todosQ, (snap) => {
-      const data = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-      setTodayTodos(data);
-    });
+    const unsubTodos = onSnapshot(
+      todosQ,
+      (snap) => {
+        const data = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        setTodayTodos(data);
+      },
+      (err) => {
+        console.warn('[DiscordLayout] Todos subscription permission warning/error:', err);
+      }
+    );
 
     // Listen to today's stats inside room sandbox
     const todayStr = format(new Date(), 'yyyy-MM-dd');
     const statsDocRef = doc(db, 'rooms', roomId, 'users', user.uid, 'dailyStats', todayStr);
-    const unsubStats = onSnapshot(statsDocRef, (snap) => {
-      if (snap.exists()) setTodayStats(snap.data());
-      else setTodayStats(null);
-    });
+    const unsubStats = onSnapshot(
+      statsDocRef,
+      (snap) => {
+        if (snap.exists()) setTodayStats(snap.data());
+        else setTodayStats(null);
+      },
+      (err) => {
+        console.warn('[DiscordLayout] Stats subscription permission warning/error:', err);
+      }
+    );
 
     // Rank calculation inside the room leaderboard
     const globalQ = query(collection(db, 'rooms', roomId, 'globalDailyStats'), where('date', '==', todayStr));
-    const unsubGlobal = onSnapshot(globalQ, (snap) => {
-      const allDailyStats = snap.docs.map(d => d.data());
-      const sorted = allDailyStats.sort((a, b) => (b.dailyPointScore || 0) - (a.dailyPointScore || 0));
-      const myIndex = sorted.findIndex(s => s.userId === user?.uid);
-      
-      if (myIndex !== -1) {
-        const rank = myIndex + 1;
-        const total = sorted.length;
-        const percentile = Math.round((rank / total) * 100);
-        setRankInfo({ rank, percentile });
-      } else {
-        setRankInfo({ rank: 0, percentile: 100 });
+    const unsubGlobal = onSnapshot(
+      globalQ,
+      (snap) => {
+        const allDailyStats = snap.docs.map(d => d.data());
+        const sorted = allDailyStats.sort((a, b) => (b.dailyPointScore || 0) - (a.dailyPointScore || 0));
+        const myIndex = sorted.findIndex(s => s.userId === user?.uid);
+        
+        if (myIndex !== -1) {
+          const rank = myIndex + 1;
+          const total = sorted.length;
+          const percentile = Math.round((rank / total) * 100);
+          setRankInfo({ rank, percentile });
+        } else {
+          setRankInfo({ rank: 0, percentile: 100 });
+        }
+      },
+      (err) => {
+        console.warn('[DiscordLayout] Global ranking subscription permission warning/error:', err);
       }
-    });
+    );
 
     return () => {
       unsub();
@@ -227,6 +270,17 @@ export default function DiscordLayout() {
       }
     }
   }, [requestPermission]);
+
+  // Deep-link to open announcements modal if query param '?announcements=true' is in the URL
+  useEffect(() => {
+    const searchParams = new URLSearchParams(location.search);
+    if (searchParams.get('announcements') === 'true') {
+      setIsAnnouncementsOpen(true);
+      // Clean up the query param without causing a hard reload
+      const cleanUrl = window.location.pathname;
+      window.history.replaceState({}, document.title, cleanUrl);
+    }
+  }, [location, setIsAnnouncementsOpen]);
 
   const MobileHomeView = () => {
     const activeTodos = todayTodos.filter(t => {
@@ -393,6 +447,30 @@ export default function DiscordLayout() {
 
   return (
     <div className="flex flex-col md:flex-row h-screen h-[100dvh] w-full bg-[var(--bg-primary)] overflow-hidden relative">
+      {/* Connectivity Banner */}
+      <AnimatePresence>
+        {isOffline && (
+          <motion.div 
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            className="z-[300] bg-[#ED4245] text-white py-2 px-4 text-[10px] font-black uppercase tracking-widest text-center flex items-center justify-center gap-3"
+          >
+            <ShieldAlert className="w-3.5 h-3.5" />
+            <span>Connection unstable. App is in offline mode.</span>
+            <button 
+              onClick={() => {
+                forceReconnect();
+                if (navigator.onLine) setIsOffline(false);
+              }}
+              className="bg-white/20 hover:bg-white/30 px-2 py-0.5 rounded-md transition-colors"
+            >
+              Reconnect
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Impersonation Banner */}
       <AnimatePresence>
         {isImpersonating && (
@@ -483,6 +561,19 @@ export default function DiscordLayout() {
         >
           <Trophy className="w-6 h-6" />
         </div>
+
+        {isAdmin && (
+          <div 
+            onClick={() => {
+              soundService.play(SOUNDS.CLICK);
+              navigate('/admin');
+            }}
+            className="w-12 h-12 mt-auto bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 rounded-3xl flex items-center justify-center transition-all cursor-pointer group hover:rounded-xl border border-amber-500/20"
+            title="Admin Suite"
+          >
+            <ShieldCheck className="w-6 h-6" />
+          </div>
+        )}
       </nav>
 
       {/* PC Channel Sidebar (Hidden on mobile) */}
@@ -510,6 +601,18 @@ export default function DiscordLayout() {
             </div>
           </div>
           <div className="flex items-center gap-2">
+            {isAdmin && (
+              <button 
+                onClick={() => {
+                  soundService.play(SOUNDS.CLICK);
+                  navigate('/admin');
+                }}
+                className="w-10 h-10 flex items-center justify-center rounded-full bg-amber-500/10 text-amber-500 border border-amber-500/20"
+                title="Go to Admin Panel"
+              >
+                <ShieldCheck className="w-5 h-5" />
+              </button>
+            )}
             <button 
               onClick={() => {
                 soundService.play(SOUNDS.CLICK);

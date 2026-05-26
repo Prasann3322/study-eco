@@ -18,6 +18,8 @@ export default function UserList({ onClose }: UserListProps) {
         ...doc.data()
       })) as UserProfile[];
       setUsers(userData);
+    }, (err) => {
+      console.warn('[UserList] Error subscribing to global users list:', err);
     });
 
     return () => unsubscribe();

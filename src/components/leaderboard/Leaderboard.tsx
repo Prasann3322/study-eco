@@ -98,8 +98,10 @@ export default function Leaderboard({ onClose }: { onClose?: () => void }) {
           uid: doc.id,
           ...doc.data()
         }))
-        .filter((u: any) => !ADMIN_EMAILS.includes(u.email));
+        .filter((u: any) => !ADMIN_EMAILS.includes(u.email) && u.role !== 'admin');
       setAllUsers(users);
+    }, (err) => {
+      console.warn('[Leaderboard] Error subscribing to users list:', err);
     });
 
     const q = query(
