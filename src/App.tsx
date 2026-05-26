@@ -3,7 +3,8 @@ import {
   BrowserRouter as Router, 
   Routes, 
   Route, 
-  Navigate 
+  Navigate,
+  useLocation
 } from 'react-router-dom';
 import { auth, db } from './lib/firebase';
 import { doc, setDoc, serverTimestamp, onSnapshot } from 'firebase/firestore';
@@ -26,6 +27,37 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 
 function AppContent() {
   const { user, isAdmin, isSuperAdmin, loading, impersonatedUser } = useAuth();
+  const location = useLocation();
+
+  // Dynamic document title syncing for overall router actions
+  useEffect(() => {
+    const path = location.pathname;
+    if (path === '/login') {
+      document.title = 'login';
+    } else if (path === '/profile') {
+      document.title = 'profile';
+    } else if (path === '/admin') {
+      document.title = 'overview';
+    } else if (path === '/admin/metrics') {
+      document.title = 'metrics config';
+    } else if (path === '/admin/users') {
+      document.title = 'users';
+    } else if (path === '/admin/announcements') {
+      document.title = 'announcements';
+    } else if (path.startsWith('/admin/user/')) {
+      document.title = 'user detail';
+    } else if (path === '/admin/monitoring') {
+      document.title = 'monitoring';
+    } else if (path === '/admin/feedbacks') {
+      document.title = 'user feedbacks';
+    } else if (path === '/admin/registry') {
+      document.title = 'user registry';
+    } else if (path === '/admin/leaderboard') {
+      document.title = 'leaderboard';
+    } else if (path === '/') {
+      document.title = 'study eco';
+    }
+  }, [location.pathname]);
 
   // Presence Heartbeat & Visibility Listeners
   useEffect(() => {

@@ -29,19 +29,19 @@ async function testConnection() {
     // Try to get a non-existent document from a test collection
     await getDocFromServer(doc(db, 'test', 'connection'));
     console.log("Firestore connection test: Success (reached server)");
-  } catch (error) {
-    if (error instanceof Error) {
-      if (error.message.includes('the client is offline') || (error as any).code === 'unavailable') {
-        if (!isOfflineReported) {
-          console.error("CRITICAL: Firestore client reported offline or unavailable. This project might be in a different region or experiencing temporary connectivity issues. Retrying in 5s...");
-          isOfflineReported = true;
-          setTimeout(() => { isOfflineReported = false; testConnection(); }, 5000);
-        }
-      } else if ((error as any).code === 'permission-denied') {
-        console.log("Firestore connection test: Success (reached server, permission denied as expected)");
-      } else {
-        console.warn("Firestore connection test encountered an unexpected error:", error);
+  } catch (error: any) {
+    const errorMsg = error?.message || String(error);
+    const errorCode = error?.code;
+    if (errorMsg.includes('the client is offline') || errorCode === 'unavailable' || errorMsg.includes('Could not reach Cloud Firestore') || errorMsg.includes('failed to connect')) {
+      if (!isOfflineReported) {
+        console.warn("Firestore connectivity warning: Client is operating in offline/cached mode. Long-polling reconnection attempts are ongoing.");
+        isOfflineReported = true;
+        setTimeout(() => { isOfflineReported = false; testConnection(); }, 15000);
       }
+    } else if (errorCode === 'permission-denied') {
+      console.log("Firestore connection test: Success (reached server, permission denied as expected)");
+    } else {
+      console.warn("Firestore connection test encountered an unexpected message:", error);
     }
   }
 }

@@ -221,7 +221,7 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
     if (isSundayDate) {
       // Sunday-only priority system logic:
       // 1. Test Marks percentage: Max 40 points
-      // 2. Todos: Max dynamic weight (default 30 if not found, halved from weekdays usually but user wants management)
+      // 2. Todos: Max dynamic weight ONLY IF listed in custom metrics
       // 3. Dynamic Metrics: Weights are halved for Sunday
       const maxM = parseFloat(currentStats.testMaxMarks?.toString() || '0') || 0;
       const obtM = parseFloat(currentStats.testObtainedMarks?.toString() || '0') || 0;
@@ -229,14 +229,18 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
       const testScore = (testPercent / 100) * 40;
 
       const tasksMetric = metrics.find(m => m.id === 'tasks');
-      const tasksWeight = tasksMetric ? tasksMetric.weight / 2 : 30; // Half task weight on Sunday
-      const taskScore = strictlyTodayTotal > 0 ? (strictlyTodayCompleted / strictlyTodayTotal) * tasksWeight : 0;
-
-      let customTotal = testScore + taskScore;
+      
+      let customTotal = testScore;
       const customBreakdown: Record<string, number> = {
-        test: Math.round(testScore),
-        tasks: Math.round(taskScore)
+        test: Math.round(testScore)
       };
+
+      if (tasksMetric) {
+        const tasksWeight = tasksMetric.weight / 2;
+        const taskScore = strictlyTodayTotal > 0 ? (strictlyTodayCompleted / strictlyTodayTotal) * tasksWeight : 0;
+        customTotal += taskScore;
+        customBreakdown.tasks = Math.round(taskScore);
+      }
 
       metrics.forEach((metric) => {
         if (metric.id === 'tasks') return; // Handled separately above
@@ -263,13 +267,16 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
     } else {
       // Weekdays basic logic with dynamic metrics and weights
       const tasksMetric = metrics.find(m => m.id === 'tasks');
-      const tasksWeight = tasksMetric ? tasksMetric.weight : 40;
-      const taskScore = strictlyTodayTotal > 0 ? (strictlyTodayCompleted / strictlyTodayTotal) * tasksWeight : 0;
+      
+      let customTotal = 0;
+      const customBreakdown: Record<string, number> = {};
 
-      let customTotal = taskScore;
-      const customBreakdown: Record<string, number> = {
-        tasks: Math.round(taskScore)
-      };
+      if (tasksMetric) {
+        const tasksWeight = tasksMetric.weight;
+        const taskScore = strictlyTodayTotal > 0 ? (strictlyTodayCompleted / strictlyTodayTotal) * tasksWeight : 0;
+        customTotal += taskScore;
+        customBreakdown.tasks = Math.round(taskScore);
+      }
 
       metrics.forEach((metric) => {
         if (metric.id === 'tasks') return;
@@ -632,8 +639,12 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
                   <div className="space-y-3">
                     {[
                       ...(currentDate.getDay() === 0 ? [{ label: 'Sunday Test', score: currentScore.breakdown.test || 0, max: 40 }] : []),
-                      { label: 'Tasks Progress', score: currentScore.breakdown.tasks || 0, max: currentDate.getDay() === 0 ? 30 : 40 },
-                      ...metrics.map(m => {
+                      ...(metrics.some(m => m.id === 'tasks') ? [{
+                        label: 'Tasks Progress',
+                        score: currentScore.breakdown.tasks || 0,
+                        max: currentDate.getDay() === 0 ? Math.round((metrics.find(m => m.id === 'tasks')?.weight || 60) / 2) : (metrics.find(m => m.id === 'tasks')?.weight || 40)
+                      }] : []),
+                      ...metrics.filter(m => m.id !== 'tasks').map(m => {
                         const mScore = currentScore.breakdown[m.id] || 0;
                         const mMax = currentDate.getDay() === 0 ? m.weight / 2 : m.weight;
                         return {

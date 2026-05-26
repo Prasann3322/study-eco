@@ -282,6 +282,40 @@ export default function DiscordLayout() {
     }
   }, [location, setIsAnnouncementsOpen]);
 
+  // Handle dynamic page title updates for study eco layouts
+  useEffect(() => {
+    const isMobile = window.innerWidth < 768;
+
+    if (isTodayTargetOpen || (isMobile && activeTab === MobileTab.TASKS)) {
+      document.title = "today's target";
+    } else if (isLeaderboardOpen || (isMobile && activeTab === MobileTab.RANKS)) {
+      document.title = "leaderboard";
+    } else if (isAnnouncementsOpen) {
+      document.title = "announcements";
+    } else if (isMobile) {
+      if (activeTab === MobileTab.HOME) {
+        document.title = "study eco";
+      } else if (activeTab === MobileTab.CHAT) {
+        document.title = "chat";
+      } else if (activeTab === MobileTab.PROFILE) {
+        document.title = "profile";
+      }
+    } else {
+      // Desktop
+      if (channelId) {
+        document.title = "chat";
+      } else {
+        document.title = "study eco";
+      }
+    }
+  }, [
+    activeTab,
+    isTodayTargetOpen,
+    isLeaderboardOpen,
+    isAnnouncementsOpen,
+    channelId
+  ]);
+
   const MobileHomeView = () => {
     const activeTodos = todayTodos.filter(t => {
       const createdDate = t.createdAt ? (t.createdAt.toDate ? t.createdAt.toDate() : new Date(t.createdAt)) : new Date();

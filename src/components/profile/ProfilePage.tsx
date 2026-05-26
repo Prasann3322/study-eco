@@ -92,7 +92,10 @@ export default function ProfilePage() {
   const isImpersonating = !!impersonatedUser;
 
   const navigate = useNavigate();
-  // ... existing code ...
+
+  useEffect(() => {
+    document.title = 'profile';
+  }, []);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [isEditingBio, setIsEditingBio] = useState(false);
   const [bioText, setBioText] = useState('');
@@ -312,14 +315,18 @@ export default function ProfilePage() {
       const testScore = (testPercent / 100) * 40;
       
       const tasksMetric = metrics.find(m => m.id === 'tasks');
-      const tasksWeight = tasksMetric ? tasksMetric.weight / 2 : 30;
-      const taskScore = tTotal > 0 ? (tCompleted / tTotal) * tasksWeight : 0;
-
-      let customTotal = testScore + taskScore;
+      
+      let customTotal = testScore;
       const customBreakdown: Record<string, number> = {
-        test: Math.round(testScore),
-        tasks: Math.round(taskScore)
+        test: Math.round(testScore)
       };
+
+      if (tasksMetric) {
+        const tasksWeight = tasksMetric.weight / 2;
+        const taskScore = tTotal > 0 ? (tCompleted / tTotal) * tasksWeight : 0;
+        customTotal += taskScore;
+        customBreakdown.tasks = Math.round(taskScore);
+      }
 
       metrics.forEach(m => {
         if (m.id === 'tasks') return;
@@ -339,13 +346,16 @@ export default function ProfilePage() {
       return { total: Math.round(customTotal), breakdown: customBreakdown };
     } else {
       const tasksMetric = metrics.find(m => m.id === 'tasks');
-      const tasksWeight = tasksMetric ? tasksMetric.weight : 40;
-      const taskScore = tTotal > 0 ? (tCompleted / tTotal) * tasksWeight : 0;
       
-      let customTotal = taskScore;
-      const customBreakdown: Record<string, number> = {
-        tasks: Math.round(taskScore)
-      };
+      let customTotal = 0;
+      const customBreakdown: Record<string, number> = {};
+
+      if (tasksMetric) {
+        const tasksWeight = tasksMetric.weight;
+        const taskScore = tTotal > 0 ? (tCompleted / tTotal) * tasksWeight : 0;
+        customTotal += taskScore;
+        customBreakdown.tasks = Math.round(taskScore);
+      }
 
       metrics.forEach(m => {
         if (m.id === 'tasks') return;
@@ -1541,7 +1551,12 @@ export default function ProfilePage() {
                       
                       <div className="grid grid-cols-4 gap-2 md:gap-4">
                         {[
-                          { label: 'Tasks', score: currentScore.breakdown.tasks, max: currentDate.getDay() === 0 ? 30 : 40, color: '#FFFFFF' },
+                          ...(metrics.some(m => m.id === 'tasks') ? [{
+                            label: 'Tasks',
+                            score: currentScore.breakdown.tasks || 0,
+                            max: currentDate.getDay() === 0 ? Math.round((metrics.find(m => m.id === 'tasks')?.weight || 60) / 2) : (metrics.find(m => m.id === 'tasks')?.weight || 40),
+                            color: '#FFFFFF'
+                          }] : []),
                           ...metrics.filter(m => m.id !== 'tasks').map(m => ({
                             label: m.displayName,
                             score: currentScore.breakdown[m.id] || 0,
