@@ -1,14 +1,7 @@
-import React, { useState, useEffect } from 'react';
-import { db } from '../lib/firebase';
+import { useState, useEffect } from 'react';
+import { db, auth } from '../lib/firebase';
 import { collection, query, orderBy, onSnapshot, limit } from 'firebase/firestore';
-import { auth } from '../lib/firebase';
-import { 
-  Megaphone, 
-  X, 
-  Calendar,
-  User as UserIcon,
-  ChevronRight
-} from 'lucide-react';
+import { ArrowLeft, Megaphone, X } from 'lucide-react';
 import { format } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
 import { useAuth } from '../context/AuthContext';
@@ -35,7 +28,7 @@ function handleFirestoreError(error: unknown, operationType: OperationType, path
       email: auth.currentUser?.email,
     },
     operationType,
-    path
+    path,
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
@@ -55,10 +48,14 @@ export default function AnnouncementsView({ isOpen, onClose }: AnnouncementsView
       limit(20)
     );
 
-    const unsubscribe = onSnapshot(q, (snap) => {
-      setAnnouncements(snap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-      setLoading(false);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, `rooms/${roomId}/announcements`));
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        setAnnouncements(snap.docs.map((doc) => ({ id: doc.id, ...doc.data() })));
+        setLoading(false);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, `rooms/${roomId}/announcements`)
+    );
 
     return () => unsubscribe();
   }, [isOpen, roomId]);
@@ -67,94 +64,126 @@ export default function AnnouncementsView({ isOpen, onClose }: AnnouncementsView
     <AnimatePresence>
       {isOpen && (
         <>
-          {/* Backdrop */}
-          <motion.div 
+          <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={onClose}
-            className="fixed inset-0 bg-black/60 z-[100] backdrop-blur-sm"
+            className="fixed inset-0 bg-black/50 z-[100] backdrop-blur-xs"
           />
 
-          {/* Drawer */}
-          <motion.div 
+          <motion.div
             initial={{ x: '100%' }}
             animate={{ x: 0 }}
             exit={{ x: '100%' }}
-            transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-            className="fixed right-0 top-0 bottom-0 w-full max-w-md bg-[var(--bg-secondary)] z-[101] shadow-2xl flex flex-col"
+            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+            className="fixed right-0 top-0 bottom-0 w-full max-w-md bg-[var(--bg-primary)] border-l border-[var(--border-subtle)] z-[101] flex flex-col"
           >
-            <header className="p-6 border-b border-[var(--border-subtle)] flex items-center justify-between bg-[var(--bg-tertiary)]">
+            <header className="px-6 py-5 border-b border-[var(--border-subtle)] flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <div className="p-2 bg-[#5865F2]/20 rounded-lg">
-                  <Megaphone className="w-5 h-5 text-[#5865F2]" />
-                </div>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="md:hidden -ml-2 flex h-9 w-9 items-center justify-center rounded-full text-[var(--header-primary)] hover:bg-[var(--header-primary)]/[0.06] transition-colors cursor-pointer"
+                  aria-label="Back"
+                >
+                  <ArrowLeft className="w-5 h-5" />
+                </button>
                 <div>
-                  <h3 className="text-lg font-bold text-[var(--header-primary)]">Announcements</h3>
-                  <p className="text-[10px] font-bold text-[var(--text-muted)] uppercase tracking-widest">Official Updates</p>
+                  <h3 className="text-[18px] font-semibold text-[var(--header-primary)] tracking-tight leading-tight">
+                    Announcements
+                  </h3>
+                  <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
+                    Room updates
+                  </p>
                 </div>
               </div>
-              <button 
+              <button
+                type="button"
                 onClick={onClose}
-                className="p-2 text-[var(--text-muted)] hover:text-[var(--header-primary)] hover:bg-[var(--bg-modifier-selected)] rounded-xl transition-all"
+                className="hidden md:flex h-9 w-9 items-center justify-center rounded-full text-[var(--text-muted)] hover:text-[var(--header-primary)] hover:bg-[var(--header-primary)]/[0.06] transition-colors cursor-pointer"
+                aria-label="Close"
               >
-                <X className="w-6 h-6" />
+                <X className="w-5 h-5" />
               </button>
             </header>
 
-            <div className="flex-1 overflow-y-auto p-6 space-y-6 custom-scrollbar bg-[var(--bg-primary)]">
+            <div className="flex-1 overflow-y-auto px-5 py-5 custom-scrollbar">
               {loading ? (
                 <div className="space-y-4">
-                  {[1, 2, 3].map(i => (
-                    <div key={i} className="h-32 bg-[var(--bg-secondary)] animate-pulse rounded-xl" />
+                  {[1, 2, 3].map((i) => (
+                    <div
+                      key={i}
+                      className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/60 overflow-hidden animate-pulse"
+                    >
+                      <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3">
+                        <div className="h-4 w-1/2 bg-[var(--header-primary)]/[0.08] rounded" />
+                        <div className="h-5 w-12 bg-[var(--header-primary)]/[0.06] rounded-full" />
+                      </div>
+                      <div className="px-5 py-4 space-y-2.5">
+                        <div className="h-3 w-full bg-[var(--header-primary)]/[0.05] rounded" />
+                        <div className="h-3 w-4/5 bg-[var(--header-primary)]/[0.05] rounded" />
+                      </div>
+                    </div>
                   ))}
                 </div>
               ) : announcements.length > 0 ? (
-                announcements.map((a) => (
-                  <motion.div 
-                    key={a.id}
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    className="bg-[var(--bg-secondary)] p-6 rounded-2xl border border-[var(--border-subtle)] shadow-lg group relative overflow-hidden"
-                  >
-                    <div className="absolute top-0 left-0 w-1 h-full bg-[#5865F2] opacity-50" />
-                    <div className="flex items-center justify-between mb-3">
-                      <h4 className="font-bold text-[var(--header-primary)] text-base leading-tight pr-4">{a.title}</h4>
-                      <div className="text-[10px] font-bold text-[var(--text-muted)] whitespace-nowrap bg-[var(--bg-tertiary)] px-2 py-1 rounded">
-                        {a.createdAt ? format(a.createdAt.toDate(), 'MMM d') : 'Now'}
+                <div className="space-y-4">
+                  {announcements.map((a) => (
+                    <article
+                      key={a.id}
+                      className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/70 overflow-hidden transition-colors hover:border-[var(--border-strong)]"
+                    >
+                      {/* Distinct bordered heading header */}
+                      <div className="px-5 py-3.5 bg-[var(--bg-tertiary)]/55 border-b border-[var(--border-subtle)] flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <span
+                            className="mt-[7px] w-2 h-2 rounded-full bg-[var(--accent)] shrink-0"
+                            aria-hidden="true"
+                          />
+                          <h4 className="text-[15px] font-semibold text-[var(--header-primary)] leading-snug tracking-tight break-words">
+                            {a.title}
+                          </h4>
+                        </div>
+                        <span className="text-[11px] font-mono tabular-nums text-[var(--text-muted)] whitespace-nowrap shrink-0 px-2.5 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-primary)]/60">
+                          {a.createdAt ? format(a.createdAt.toDate(), 'MMM d') : 'Now'}
+                        </span>
                       </div>
-                    </div>
-                    <p className="text-sm text-[var(--text-normal)] leading-relaxed mb-6 whitespace-pre-wrap">{a.content}</p>
-                    <div className="flex items-center gap-3 pt-4 border-t border-[var(--border-subtle)]">
-                      <div className="w-6 h-6 rounded-full bg-[#5865F2] flex items-center justify-center text-[10px] font-bold text-white uppercase">
-                        {a.authorName?.charAt(0) || 'A'}
+
+                      {/* Body & footer */}
+                      <div className="px-5 py-4 space-y-3.5">
+                        <p className="text-[14px] text-[var(--text-normal)] leading-relaxed whitespace-pre-wrap break-words">
+                          {a.content}
+                        </p>
+                        <div className="pt-2.5 border-t border-[var(--border-subtle)]/70 flex items-center justify-between gap-2 text-[12px] text-[var(--text-muted)]">
+                          <span className="font-medium text-[var(--text-normal)]/85 truncate">
+                            {a.authorName || 'Admin'}
+                          </span>
+                          {a.createdAt && (
+                            <span className="font-mono tabular-nums text-[11px] shrink-0">
+                              {format(a.createdAt.toDate(), 'h:mm a')}
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <div className="text-xs font-bold text-[var(--text-muted)]">
-                        Broadcasted by <span className="text-[var(--text-normal)]">{a.authorName}</span>
-                      </div>
-                    </div>
-                  </motion.div>
-                ))
+                    </article>
+                  ))}
+                </div>
               ) : (
-                <div className="h-full flex flex-col items-center justify-center text-center px-8">
-                  <div className="w-20 h-20 bg-[var(--bg-secondary)] rounded-full flex items-center justify-center mb-6">
-                    <Megaphone className="w-10 h-10 text-[var(--text-muted)] opacity-20" />
-                  </div>
-                  <h4 className="text-[var(--header-primary)] font-bold mb-2">No news yet</h4>
-                  <p className="text-[var(--text-muted)] text-sm">Stay tuned for important updates and system announcements.</p>
+                <div className="h-full flex flex-col items-center justify-center text-center px-6 py-16">
+                  <Megaphone className="w-8 h-8 text-[var(--text-muted)]/35 mb-4" />
+                  <h4 className="text-[15px] font-medium text-[var(--header-primary)] mb-1">
+                    No announcements yet
+                  </h4>
+                  <p className="text-[13px] text-[var(--text-muted)]">
+                    Room updates will appear here when posted.
+                  </p>
                 </div>
               )}
             </div>
 
-            <footer className="p-6 bg-[var(--bg-secondary)] border-t border-[var(--border-subtle)]">
-              <div className="flex items-center gap-2 p-3 bg-[var(--bg-tertiary)] rounded-xl border border-[var(--border-subtle)]">
-                <div className="p-1.5 bg-[#5865F2]/20 rounded-md">
-                  <ChevronRight className="w-3 h-3 text-[#5865F2]" />
-                </div>
-                <span className="text-[10px] font-bold text-[var(--text-muted)] uppercase tracking-widest">
-                  Showing latest {announcements.length} updates
-                </span>
-              </div>
+            <footer className="px-6 py-4 border-t border-[var(--border-subtle)] text-[12px] text-[var(--text-muted)]">
+              {announcements.length} {announcements.length === 1 ? 'update' : 'updates'}
             </footer>
           </motion.div>
         </>

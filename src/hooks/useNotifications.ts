@@ -3,17 +3,22 @@ import { useState, useEffect, useCallback } from 'react';
 import { auth, db } from '../lib/firebase';
 import { doc, onSnapshot, setDoc, serverTimestamp, collection, query, where, limit, orderBy } from 'firebase/firestore';
 import { soundService, SOUNDS } from '../lib/audio';
+import { Capacitor } from '@capacitor/core';
 
 export function useNotifications() {
-  const [permission, setPermission] = useState<NotificationPermission>(
-    typeof Notification !== 'undefined' ? Notification.permission : 'default'
-  );
+  const [permission, setPermission] = useState<NotificationPermission>(() => {
+    if (Capacitor.isNativePlatform()) return 'default';
+    return typeof Notification !== 'undefined' ? Notification.permission : 'default';
+  });
   const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
   const [mentions, setMentions] = useState<Record<string, number>>({});
   const user = auth.currentUser;
 
-  // Request notification permission
+  // Request notification permission (web only; native handled safely by NotificationContext)
   const requestPermission = useCallback(async () => {
+    if (Capacitor.isNativePlatform()) {
+      return 'default';
+    }
     if (typeof Notification !== 'undefined') {
       const result = await Notification.requestPermission();
       setPermission(result);
@@ -22,13 +27,18 @@ export function useNotifications() {
     return 'default';
   }, []);
 
-  // Show desktop notification
+  // Show desktop notification (web only)
   const notify = useCallback((title: string, body: string, icon?: string) => {
+    if (Capacitor.isNativePlatform()) return;
     if (permission === 'granted' && document.visibilityState !== 'visible') {
-      new Notification(title, {
-        body,
-        icon: icon || '/vite.svg',
-      });
+      try {
+        new Notification(title, {
+          body,
+          icon: icon || '/vite.svg',
+        });
+      } catch (err) {
+        console.warn('[useNotifications] Notification error:', err);
+      }
     }
   }, [permission]);
 

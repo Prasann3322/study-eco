@@ -1,65 +1,234 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
-  --color-discord-blurple: #5865F2;
-  --color-discord-green: #23A559;
-  --color-discord-yellow: #FEE75C;
-  --color-discord-fuchsia: #EB459E;
-  --color-discord-red: #ED4245;
-  --color-discord-dark: #313338;
-  --color-discord-sidebar: #2B2D31;
-  --color-discord-nav: #1E1F22;
-  --color-discord-text-primary: #DBDEE1;
-  --color-discord-text-muted: #949BA4;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-discord-blurple: #10B981;
+  --color-discord-green: #10B981;
+  --color-discord-yellow: #D97706;
+  --color-discord-fuchsia: #059669;
+  --color-discord-red: #E11D48;
+  --color-discord-dark: #070B09;
+  --color-discord-sidebar: #0B110E;
+  --color-discord-nav: #090E0B;
+  --color-discord-text-primary: #F1F6F3;
+  --color-discord-text-muted: #7F9187;
 }
 
 :root {
-  --bg-primary: #313338;
-  --bg-secondary: #2B2D31;
-  --bg-tertiary: #1E1F22;
-  --bg-modifier-selected: rgba(78, 80, 88, 0.6);
-  --bg-modifier-hover: rgba(78, 80, 88, 0.3);
-  --text-normal: #DBDEE1;
-  --text-muted: #949BA4;
-  --header-primary: #FFFFFF;
-  --border-subtle: rgba(255, 255, 255, 0.05);
-  --chat-bubble-bg: #383A40;
-  --chat-bubble-bg-hover: #404249;
-  --chat-bubble-text: #DBDEE1;
-  --chat-input-bg: #383A40;
+  --bg-primary: #070B09;
+  --bg-secondary: #0B110E;
+  --bg-tertiary: #101814;
+  --bg-floating: #0E1612;
+  --bg-modifier-selected: rgba(241, 246, 243, 0.08);
+  --bg-modifier-hover: rgba(241, 246, 243, 0.045);
+  --text-normal: #DCE6E0;
+  --text-muted: #7F9187;
+  --header-primary: #F1F6F3;
+  --border-subtle: rgba(241, 246, 243, 0.115);
+  --border-strong: rgba(241, 246, 243, 0.19);
+  --chat-bubble-bg: rgba(241, 246, 243, 0.04);
+  --chat-bubble-bg-hover: rgba(241, 246, 243, 0.065);
+  --chat-bubble-text: #E6EFEA;
+  --chat-bubble-me-bg: rgba(16, 185, 129, 0.13);
+  --chat-bubble-me-bg-hover: rgba(16, 185, 129, 0.18);
+  --chat-bubble-me-border: rgba(16, 185, 129, 0.22);
+  --chat-bubble-me-text: #F1F6F3;
+  --chat-input-bg: rgba(241, 246, 243, 0.035);
+  --input-surface: rgba(241, 246, 243, 0.04);
+  --input-surface-hover: rgba(241, 246, 243, 0.065);
+  --input-surface-border: rgba(241, 246, 243, 0.12);
+  --input-surface-text: #F1F6F3;
+  --input-surface-placeholder: #6B7D73;
+  --accent: #18C984;
+  --accent-hover: #14B576;
+  --accent-soft: rgba(24, 201, 132, 0.12);
+  --accent-glow: none;
+  --accent-glow-strong: none;
+  --accent-text-on: #04140D;
+  --score-card-bg: #0B110E;
+  --score-card-border: rgba(241, 246, 243, 0.09);
+  --score-card-shadow: none;
+  --score-card-heading: #F1F6F3;
+  --score-card-label: #7F9187;
+  --score-card-muted: #6B7D73;
+  --score-card-tile-bg: rgba(241, 246, 243, 0.035);
+  --score-card-tile-border: rgba(241, 246, 243, 0.08);
+  --score-card-track: rgba(241, 246, 243, 0.08);
+  --score-card-bar: #18C984;
+  --score-card-bar-shadow: none;
+  --score-card-glow: rgba(24, 201, 132, 0.07);
 }
 
 .light {
-  --bg-primary: #FFFFFF;
-  --bg-secondary: #F2F3F5;
-  --bg-tertiary: #E3E5E8;
+  --bg-primary: #F8FAF9;
+  --bg-secondary: #FFFFFF;
+  --bg-tertiary: #EEF3F0;
   --bg-floating: #FFFFFF;
-  --bg-modifier-selected: rgba(0, 0, 0, 0.05);
-  --bg-modifier-hover: rgba(0, 0, 0, 0.03);
-  --text-normal: #313338;
-  --text-muted: #4F5660;
-  --header-primary: #060607;
-  --border-subtle: rgba(0, 0, 0, 0.08);
-  --color-discord-yellow: #D97706;
-  --chat-bubble-bg: #F2F3F5;
-  --chat-bubble-bg-hover: #EBEDF0;
-  --chat-bubble-text: #313338;
-  --chat-input-bg: #EBEDF0;
+  --bg-modifier-selected: rgba(12, 26, 19, 0.06);
+  --bg-modifier-hover: rgba(12, 26, 19, 0.035);
+  --text-normal: #1E2F26;
+  --text-muted: #5C7065;
+  --header-primary: #0C1A13;
+  --border-subtle: rgba(12, 26, 19, 0.11);
+  --border-strong: rgba(12, 26, 19, 0.18);
+  --color-discord-blurple: #047857;
+  --color-discord-green: #047857;
+  --color-discord-fuchsia: #059669;
+  --color-discord-yellow: #B45309;
+  --chat-bubble-bg: #EEF3F0;
+  --chat-bubble-bg-hover: #E4ECE7;
+  --chat-bubble-text: #15251D;
+  --chat-bubble-me-bg: #047857;
+  --chat-bubble-me-bg-hover: #065F46;
+  --chat-bubble-me-border: rgba(4, 120, 87, 0.25);
+  --chat-bubble-me-text: #FFFFFF;
+  --chat-input-bg: #EEF3F0;
+  --input-surface: rgba(12, 26, 19, 0.035);
+  --input-surface-hover: rgba(12, 26, 19, 0.055);
+  --input-surface-border: rgba(12, 26, 19, 0.12);
+  --input-surface-text: #0C1A13;
+  --input-surface-placeholder: #6B7E73;
+  --accent: #047857;
+  --accent-hover: #065F46;
+  --accent-soft: rgba(4, 120, 87, 0.09);
+  --accent-glow: none;
+  --accent-glow-strong: none;
+  --accent-text-on: #FFFFFF;
+  --score-card-bg: #FFFFFF;
+  --score-card-border: rgba(12, 26, 19, 0.09);
+  --score-card-shadow: none;
+  --score-card-heading: #0C1A13;
+  --score-card-label: #5C7065;
+  --score-card-muted: #6B7E73;
+  --score-card-tile-bg: #F4F7F5;
+  --score-card-tile-border: rgba(12, 26, 19, 0.08);
+  --score-card-track: #E3EAE6;
+  --score-card-bar: #047857;
+  --score-card-bar-shadow: none;
+  --score-card-glow: rgba(4, 120, 87, 0.05);
+}
+
+/* Subtle GPU-only motion */
+@keyframes neon-breathe {
+  0%, 100% {
+    opacity: 0.35;
+    transform: translate(-50%, -50%) scale(0.98);
+  }
+  50% {
+    opacity: 0.65;
+    transform: translate(-50%, -50%) scale(1.03);
+  }
+}
+
+@keyframes neon-float-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Concentric wave rings originating from the timer track radius (not center) */
+@keyframes eco-timer-wave {
+  0% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 0;
+  }
+  10% {
+    opacity: 0.65;
+  }
+  52% {
+    opacity: 0.22;
+  }
+  80% {
+    transform: translate(-50%, -50%) scale(1.92);
+    opacity: 0;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1.92);
+    opacity: 0;
+  }
+}
+
+@keyframes eco-timer-halo {
+  0%, 100% {
+    transform: translate(-50%, -50%) scale(0.99);
+    opacity: 0.42;
+  }
+  50% {
+    transform: translate(-50%, -50%) scale(1.03);
+    opacity: 0.72;
+  }
+}
+
+.eco-timer-wave-ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 82%;
+  height: 82%;
+  border-radius: 9999px;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 62%, transparent);
+  box-shadow:
+    0 0 18px color-mix(in srgb, var(--accent) 28%, transparent),
+    inset 0 0 10px color-mix(in srgb, var(--accent) 14%, transparent);
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: eco-timer-wave 5.2s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
+}
+
+.light .eco-timer-wave-ring {
+  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+  box-shadow:
+    0 0 15px color-mix(in srgb, var(--accent) 20%, transparent),
+    inset 0 0 8px color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.eco-timer-halo-ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 82%;
+  height: 82%;
+  border-radius: 9999px;
+  box-shadow:
+    0 0 32px color-mix(in srgb, var(--accent) 24%, transparent),
+    0 0 64px color-mix(in srgb, var(--accent) 10%, transparent);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: eco-timer-halo 4.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eco-timer-wave-ring,
+  .eco-timer-halo-ring {
+    animation: none;
+    opacity: 0;
+  }
 }
 
 @layer utilities {
   .custom-scrollbar::-webkit-scrollbar {
-    width: 8px;
+    width: 6px;
+    height: 6px;
   }
   .custom-scrollbar::-webkit-scrollbar-track {
     background: transparent;
   }
   .custom-scrollbar::-webkit-scrollbar-thumb {
-    background: var(--border-subtle);
-    border-radius: 4px;
+    background: rgba(241, 246, 243, 0.12);
+    border-radius: 9999px;
   }
   .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-    background: var(--text-muted);
+    background: rgba(241, 246, 243, 0.22);
   }
   .scrollbar-none::-webkit-scrollbar {
     display: none;
@@ -68,44 +237,313 @@
     -ms-overflow-style: none;
     scrollbar-width: none;
   }
+
+  /* Shared editorial primitives matching AuthPage */
+  .eco-field {
+    @apply w-full h-11 bg-transparent text-[var(--header-primary)] placeholder:text-[var(--text-muted)]/60 border-0 border-b border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none rounded-none transition-colors text-[15px] px-0;
+  }
+  .eco-btn-primary {
+    @apply rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-text-on)] font-semibold transition-all active:scale-[0.98] disabled:opacity-50 cursor-pointer;
+  }
+  .eco-btn-soft {
+    @apply rounded-full bg-[var(--header-primary)]/[0.06] hover:bg-[var(--header-primary)]/[0.1] text-[var(--header-primary)] font-medium transition-all active:scale-[0.98] disabled:opacity-50 cursor-pointer;
+  }
+  .eco-panel {
+    @apply rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)]/50;
+  }
+  .eco-hero-glow {
+    background: radial-gradient(circle, rgba(24, 201, 132, 0.14) 0%, rgba(24, 201, 132, 0.045) 40%, transparent 72%);
+    opacity: 0.9;
+  }
+  .eco-hero-glow-active {
+    background: radial-gradient(circle, rgba(24, 201, 132, 0.2) 0%, rgba(24, 201, 132, 0.065) 40%, transparent 72%);
+    opacity: 1;
+  }
+  .light .eco-hero-glow,
+  .light .eco-hero-glow-active {
+    background: radial-gradient(circle, rgba(4, 120, 87, 0.065) 0%, transparent 68%);
+    opacity: 0.6;
+  }
+
+  /* Softened legacy surface & glow helpers so every view matches AuthPage */
+  .neon-glow {
+    box-shadow: none;
+  }
+  .neon-glow-strong {
+    box-shadow: none;
+  }
+  .neon-text-glow {
+    text-shadow: none;
+  }
+  .neon-card {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-subtle);
+    box-shadow: none;
+    transition: border-color 180ms ease, background-color 180ms ease;
+  }
+  .neon-card:hover {
+    border-color: var(--border-strong);
+  }
+  .light .neon-card {
+    background: #FFFFFF;
+    border-color: rgba(12, 26, 19, 0.09);
+    box-shadow: none;
+  }
+  .light .neon-card:hover {
+    border-color: rgba(12, 26, 19, 0.16);
+    box-shadow: none;
+  }
+  .score-card-surface {
+    background: var(--score-card-bg);
+    border: 1px solid var(--score-card-border);
+    box-shadow: none;
+    color: var(--score-card-heading);
+  }
+  .score-card-tile {
+    background: var(--score-card-tile-bg);
+    border: 1px solid var(--score-card-tile-border);
+  }
+  .neon-border-active {
+    border-color: var(--accent);
+    box-shadow: none;
+  }
+  .light .neon-border-active {
+    border-color: var(--accent);
+    box-shadow: none;
+  }
+  .neon-btn {
+    background-color: var(--accent);
+    color: var(--accent-text-on);
+    border-radius: 9999px;
+    box-shadow: none;
+    transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 160ms ease, opacity 160ms ease;
+  }
+  .neon-btn:hover:not(:disabled) {
+    background-color: var(--accent-hover);
+  }
+  .neon-btn:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+  .light .neon-btn {
+    background-color: var(--accent);
+    color: var(--accent-text-on);
+    box-shadow: none;
+  }
+  .light .neon-btn:hover:not(:disabled) {
+    background-color: var(--accent-hover);
+    box-shadow: none;
+  }
+  .light .neon-btn > div[class*="border-[#021107]"] {
+    border-color: rgba(255, 255, 255, 0.35);
+    border-top-color: #FFFFFF;
+  }
+  .light .neon-aura-running {
+    opacity: 0.12 !important;
+  }
+  .neon-aura-running {
+    animation: neon-breathe 4.4s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+  .neon-enter {
+    animation: neon-float-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .tap-spring {
+    transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+  }
+  .tap-spring:active {
+    transform: scale(0.98);
+  }
 }
 
+/* Harmonize any remaining legacy #00FF87 / dark hex utilities to the refined palette in BOTH modes */
+.text-\[\#00FF87\] {
+  color: var(--accent) !important;
+}
+.hover\:text-\[\#00FF87\]:hover {
+  color: var(--accent) !important;
+}
+.group:hover .group-hover\:text-\[\#00FF87\] {
+  color: var(--accent) !important;
+}
+.bg-\[\#00FF87\] {
+  background-color: var(--accent) !important;
+  color: var(--accent-text-on) !important;
+}
+.bg-\[\#00FF87\].text-\[\#021107\],
+.bg-\[\#00FF87\] .text-\[\#021107\] {
+  color: var(--accent-text-on) !important;
+}
+.hover\:bg-\[\#00FF87\]:hover {
+  background-color: var(--accent-hover) !important;
+  color: var(--accent-text-on) !important;
+}
+.hover\:bg-\[\#00E077\]:hover,
+.hover\:bg-\[\#00B862\]:hover {
+  background-color: var(--accent-hover) !important;
+  color: var(--accent-text-on) !important;
+}
+.bg-\[\#00FF87\]\/5,
+.bg-\[\#00FF87\]\/8 {
+  background-color: rgba(24, 201, 132, 0.06) !important;
+}
+.bg-\[\#00FF87\]\/10,
+.bg-\[\#00FF87\]\/12,
+.bg-\[\#00FF87\]\/15 {
+  background-color: var(--accent-soft) !important;
+}
+.bg-\[\#00FF87\]\/20 {
+  background-color: rgba(24, 201, 132, 0.16) !important;
+}
+.bg-\[\#00FF87\]\/60 {
+  background-color: rgba(24, 201, 132, 0.6) !important;
+}
+.hover\:bg-\[\#00FF87\]\/10:hover,
+.hover\:bg-\[\#00FF87\]\/20:hover {
+  background-color: var(--accent-soft) !important;
+}
+.border-\[\#00FF87\],
+.border-l-\[\#00FF87\],
+.border-t-\[\#00FF87\] {
+  border-color: var(--accent) !important;
+}
+.border-\[\#00FF87\]\/18,
+.border-\[\#00FF87\]\/20,
+.border-\[\#00FF87\]\/25,
+.border-\[\#00FF87\]\/30,
+.border-\[\#00FF87\]\/40,
+.border-\[\#00FF87\]\/50 {
+  border-color: var(--border-subtle) !important;
+}
+.focus\:border-\[\#00FF87\]:focus,
+.focus\:border-\[\#00FF87\]\/50:focus,
+.focus\:border-\[\#00FF87\]\/60:focus,
+.focus-within\:border-\[\#00FF87\]:focus-within,
+.focus-within\:border-\[\#00FF87\]\/60:focus-within {
+  border-color: var(--accent) !important;
+}
+.focus\:ring-\[\#00FF87\]\/20:focus,
+.focus\:ring-\[\#00FF87\]\/30:focus,
+.ring-\[\#00FF87\]\/5,
+.ring-\[\#00FF87\]\/10,
+.ring-\[\#00FF87\]\/30 {
+  --tw-ring-color: rgba(24, 201, 132, 0.22) !important;
+}
+.from-\[\#00FF87\] {
+  --tw-gradient-from: var(--accent) !important;
+}
+.to-\[\#00E077\] {
+  --tw-gradient-to: var(--accent-hover) !important;
+}
+[class*="shadow-[0_0_10px_rgba(0,255,135"],
+[class*="shadow-[0_0_15px_rgba(0,255,135"],
+[class*="shadow-[0_0_16px_rgba(0,255,135"],
+[class*="shadow-[0_0_20px_rgba(0,255,135"],
+[class*="shadow-[0_0_50px_rgba(0,255,135"] {
+  box-shadow: none !important;
+}
+
+.light .bg-\[\#00FF87\] .bg-\[\#021107\]\/20 {
+  background-color: rgba(255, 255, 255, 0.22) !important;
+  color: #FFFFFF !important;
+}
+.light .bg-\[\#00FF87\]\/5,
+.light .bg-\[\#00FF87\]\/8 {
+  background-color: rgba(4, 120, 87, 0.05) !important;
+}
+.light .bg-\[\#00FF87\]\/20 {
+  background-color: rgba(4, 120, 87, 0.14) !important;
+}
+.light .bg-\[\#00FF87\]\/60 {
+  background-color: rgba(4, 120, 87, 0.6) !important;
+}
+.light .text-amber-400 {
+  color: #B45309 !important;
+}
+.light .custom-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(12, 26, 19, 0.14);
+}
+.light .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(12, 26, 19, 0.24);
+}
+.timer-arc-glow {
+  filter: none;
+}
+
+html,
 body {
   @apply antialiased font-sans;
   background-color: var(--bg-primary);
   color: var(--text-normal);
   overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
 }
 
-/* Hide scrollbar for Chrome, Safari and Opera */
+body {
+  background-image:
+    radial-gradient(ellipse 60% 42% at 22% -6%, rgba(24, 201, 132, 0.12), transparent 64%),
+    radial-gradient(ellipse 46% 36% at 88% 108%, rgba(24, 201, 132, 0.09), transparent 65%),
+    radial-gradient(ellipse 38% 32% at 78% 16%, rgba(16, 185, 129, 0.055), transparent 62%);
+  background-attachment: fixed;
+}
+
+.light body,
+body.light,
+html.light body {
+  background-image:
+    radial-gradient(ellipse 70% 40% at 50% -12%, rgba(4, 120, 87, 0.045), transparent 60%);
+}
+
+/* Clean focus rings */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Ensure icons and decorative children inside buttons/links never intercept clicks */
+button svg,
+a svg,
+button > span > svg,
+a > span > svg {
+  pointer-events: none;
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--header-primary);
+}
+
 @media (max-width: 1024px) {
   ::-webkit-scrollbar {
     display: none;
   }
+  * {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
 }
 
-/* Hide scrollbar for IE, Edge and Firefox */
-@media (max-width: 1024px) {
-  * {
-    -ms-overflow-style: none;  /* IE and Edge */
-    scrollbar-width: none;  /* Firefox */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
 /* react-calendar-heatmap colors */
-.react-calendar-heatmap .color-empty { fill: rgba(255, 255, 255, 0.08); }
-.react-calendar-heatmap .color-scale-1 { fill: #0e4429; }
-.react-calendar-heatmap .color-scale-2 { fill: #006d32; }
-.react-calendar-heatmap .color-scale-3 { fill: #26a641; }
-.react-calendar-heatmap .color-scale-4 { fill: #39d353; }
+.react-calendar-heatmap .color-empty { fill: rgba(241, 246, 243, 0.06); }
+.react-calendar-heatmap .color-scale-1 { fill: #0F3A28; }
+.react-calendar-heatmap .color-scale-2 { fill: #126242; }
+.react-calendar-heatmap .color-scale-3 { fill: #159460; }
+.react-calendar-heatmap .color-scale-4 { fill: #18C984; }
 
-.light .react-calendar-heatmap .color-empty { fill: #D1D5DB; } /* Much more visible against light backgrounds */
-.light .react-calendar-heatmap .color-scale-1 { fill: #9be9a8; }
-.light .react-calendar-heatmap .color-scale-2 { fill: #40c463; }
-.light .react-calendar-heatmap .color-scale-3 { fill: #30a14e; }
-.light .react-calendar-heatmap .color-scale-4 { fill: #216e39; }
+.light .react-calendar-heatmap .color-empty { fill: #E7EEEA; }
+.light .react-calendar-heatmap .color-scale-1 { fill: #B7E4CE; }
+.light .react-calendar-heatmap .color-scale-2 { fill: #6EC49C; }
+.light .react-calendar-heatmap .color-scale-3 { fill: #1D9468; }
+.light .react-calendar-heatmap .color-scale-4 { fill: #047857; }
 
-/* Custom Heatmap Styling */
 .react-calendar-heatmap rect {
   rx: 2;
   ry: 2;
@@ -113,26 +551,24 @@ body {
 }
 
 .react-calendar-heatmap rect:hover {
-  opacity: 0.7;
+  opacity: 0.8;
 }
 
-/* Compact Scaling */
 .heatmap-compact {
   max-width: 100%;
 }
 
 .heatmap-compact .react-calendar-heatmap {
-  height: 105px; /* Increased height as requested */
+  height: 105px;
 }
 
 .heatmap-compact .react-calendar-heatmap text {
-  font-size: 7px !important; /* Scaled down labels to maintain compactness */
+  font-size: 7px !important;
   fill: var(--text-muted);
-  font-weight: 700;
+  font-weight: 600;
   text-transform: uppercase;
 }
 
-/* Markdown Stability */
 .markdown-body {
   word-wrap: break-word;
 }

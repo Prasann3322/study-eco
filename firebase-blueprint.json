@@ -81,6 +81,24 @@
         "status": { "type": "string", "enum": ["new", "resolved"] }
       },
       "required": ["userId", "userEmail", "displayName", "message", "createdAt", "status"]
+    },
+    "AdminNotification": {
+      "title": "AdminNotification",
+      "description": "Room admin alert triggered when a new user creates an account in the room",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["new_user"] },
+        "userId": { "type": "string" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["user", "admin"] },
+        "roomId": { "type": "string", "maxLength": 128 },
+        "message": { "type": "string", "maxLength": 300 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "userId", "displayName", "email", "role", "roomId", "message", "read", "createdAt"]
     }
   },
   "firestore": {
@@ -140,6 +158,14 @@
     "/globalDailyStats/{statId}": {
       "schema": "dailyPerformance",
       "description": "Redundant flat collection for global ranking across all users"
+    },
+    "/rooms/{roomId}/globalDailyStats/{statId}": {
+      "schema": "dailyPerformance",
+      "description": "Per-room daily leaderboard stats readable by all signed-in users for global cross-room rankings"
+    },
+    "/rooms/{roomId}/adminNotifications/{notificationId}": {
+      "schema": "AdminNotification",
+      "description": "Admin notifications when new users join a room"
     }
   }
 }

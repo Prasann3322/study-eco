@@ -5,3 +5,8 @@ coverage/
 *.log
 .env*
 !.env.example
+dist/
+dist-server/
+*.jks
+*.keystore
+firebase-service-account.json

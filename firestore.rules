@@ -24,7 +24,7 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return isSignedIn() && (
+      return isVerified() && (
         request.auth.token != null && 
         'email' in request.auth.token && (
           request.auth.token.email == "prasannmac@gmail.com"
@@ -33,34 +33,32 @@ service cloud.firestore {
     }
 
     function isRoomAdmin(roomId) {
-      return isSignedIn() && (
-        isSuperAdmin() ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', 'user') == "admin" &&
-         (
-           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('adminRoomId', 'none') == roomId ||
-           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('roomId', 'none') == roomId
-         )
-        )
-      );
-    }
+  return isSignedIn() && (
+    isSuperAdmin() ||
+    (
+      roomId is string &&
+      exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+      get(/databases/$(database)/documents/rooms/$(roomId))
+        .data.get('ownerId', '') == request.auth.uid
+    )
+  );
+}
 
     function isRoomMember(roomId) {
       return isSignedIn() && (
         isSuperAdmin() ||
+        isRoomAdmin(roomId) ||
         roomId == 'global' ||
         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('roomId', 'global') == roomId)
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('roomId', 'global') == roomId) ||
+        (exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+         get(/databases/$(database)/documents/rooms/$(roomId)).data.get('ownerId', '') == request.auth.uid)
       );
     }
 
     function isDocAdmin() {
-      return isSignedIn() && (
-        isSuperAdmin() ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', 'user') == "admin")
-      );
-    }
+  return isSuperAdmin();
+}
 
     function isValidId(id) {
       return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
@@ -75,29 +73,69 @@ service cloud.firestore {
     }
 
     function isValidUserRole(incomingData) {
-      return !('role' in incomingData) || 
-        incomingData.role == 'user' ||
-        ('roomId' in incomingData && incomingData.roomId != 'global' && (
-          !exists(/databases/$(database)/documents/rooms/$(incomingData.roomId)) ||
-          get(/databases/$(database)/documents/rooms/$(incomingData.roomId)).data.ownerId == request.auth.uid
-        )) ||
+  let role = incomingData.get('role', 'user');
+  let adminRoom = incomingData.get('adminRoomId', null);
+
+  return role == 'user' ||
+    (
+      role == 'admin' &&
+      (
         isSuperAdmin() ||
-        (('email' in incomingData) && (incomingData.email == "prasannmac@gmail.com" || incomingData.email == "prasannsatyasoni@gmail.com"));
+        (
+          adminRoom is string &&
+          isRoomAdmin(adminRoom)
+        ) ||
+        (
+          adminRoom == null &&
+          isRoomAdmin(incomingData.get('roomId', ''))
+        )
+      )
+    );
+}
+
+    function isTargetSuperAdmin(targetData) {
+      return targetData != null && (
+        targetData.get('email', '') == "prasannmac@gmail.com" ||
+        targetData.get('email', '') == "prasannsatyasoni@gmail.com"
+      );
     }
 
     // --- User Profiles ---
     match /users/{userId} {
       allow read: if isSignedIn();
-      allow create: if isOwner(userId) && isValidUserRole(incoming());
-      allow update: if isSignedIn() && (
-        isOwner(userId) || 
-        isSuperAdmin() || 
-        isRoomAdmin(existing().get('roomId', 'global'))
-      );
-      allow delete: if isSignedIn() && (
-        isSuperAdmin() || 
-        isRoomAdmin(existing().get('roomId', 'global'))
-      );
+      allow create: if isOwner(userId)
+  && isValidUserRole(incoming())
+  && incoming().get('uid', userId) == userId
+  && incoming().get('email', '') ==
+     request.auth.token.get('email', '');
+
+allow update: if isSignedIn() && (
+  isSuperAdmin() ||
+  (
+    isOwner(userId) &&
+    isValidUserRole(incoming()) &&
+    incoming().get('uid', userId) == userId &&
+    incoming().get('email', '') ==
+      request.auth.token.get('email', '')
+  ) ||
+  (
+    !isTargetSuperAdmin(existing()) &&
+    isRoomAdmin(existing().get('roomId', 'global')) &&
+    !incoming().diff(existing()).affectedKeys().hasAny([
+      'role',
+      'adminRoomId',
+      'roomId',
+      'email',
+      'uid',
+      'pushTokens'
+    ])
+  )
+);
+      allow delete: if isSignedIn() &&
+        !isTargetSuperAdmin(existing()) && (
+          isSuperAdmin() || 
+          (isRoomAdmin(existing().get('roomId', 'global')) && existing().get('role', 'user') != 'admin')
+        );
 
       // --- Last Read Markers ---
       match /lastRead/{channelId} {
@@ -160,8 +198,14 @@ service cloud.firestore {
     match /rooms/{roomId} {
       allow get: if true;
       allow list: if isRoomMember(roomId);
-      allow create: if isSignedIn();
-      allow update: if isRoomAdmin(roomId);
+      allow create: if isSignedIn()
+  && incoming().ownerId == request.auth.uid
+  && isValidId(roomId)
+  && (roomId != 'global' || isSuperAdmin());
+
+allow update: if isRoomAdmin(roomId)
+  && incoming().get('ownerId', '') ==
+     existing().get('ownerId', '');
       allow delete: if isRoomAdmin(roomId);
 
       // --- Room-specific Configurations ---
@@ -228,10 +272,45 @@ service cloud.firestore {
             && data.updatedAt != null;
         }
 
-        allow read: if isRoomMember(roomId);
+        allow read: if isSignedIn();
         allow create: if isValidGlobalStat(incoming(), statId);
         allow update: if isValidGlobalStat(incoming(), statId) || isRoomAdmin(roomId);
         allow delete: if isRoomAdmin(roomId) || (existing() != null && "userId" in existing() && existing().userId == request.auth.uid);
+      }
+
+      // --- Admin Notifications ---
+      match /adminNotifications/{notificationId} {
+        function isValidAdminNotification(data, roomIdPath, notifId) {
+          return data.keys().hasAll(['type', 'userId', 'displayName', 'email', 'role', 'roomId', 'message', 'read', 'createdAt'])
+            && data.keys().hasOnly(['type', 'userId', 'displayName', 'email', 'photoURL', 'role', 'roomId', 'message', 'read', 'createdAt'])
+            && notifId == 'new_user_' + request.auth.uid
+            && data.type == 'new_user'
+            && data.userId == request.auth.uid
+            && data.roomId == roomIdPath
+            && data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 128
+            && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+            && data.email is string && data.email.size() <= 200
+            && (!data.keys().hasAny(['photoURL']) || (data.photoURL is string && data.photoURL.size() <= 500))
+            && data.role in ['user', 'admin']
+            && data.message is string && data.message.size() >= 1 && data.message.size() <= 300
+            && data.read == false
+            && data.createdAt == request.time;
+        }
+
+        allow read: if isRoomAdmin(roomId);
+        allow create: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(notificationId)
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && isValidAdminNotification(incoming(), roomId, notificationId);
+        allow update: if isRoomAdmin(roomId)
+          && isValidId(roomId)
+          && isValidId(notificationId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+          && incoming().read is bool;
+        allow delete: if isRoomAdmin(roomId)
+          && isValidId(roomId)
+          && isValidId(notificationId);
       }
 
       // --- Announcements ---
@@ -264,19 +343,16 @@ service cloud.firestore {
         match /messages/{messageId} {
           function isValidMessage(data) {
             return data.keys().hasAll(['content', 'type', 'senderId', 'senderName', 'createdAt'])
-              && (data.senderId == request.auth.uid || data.senderId == "bot-solution-hero")
+              && data.senderId == request.auth.uid
+&& data.get('isBot', false) == false
               && data.content is string
               && data.type in ['text', 'image', 'video']
               && data.createdAt is timestamp;
           }
 
           allow read: if isRoomMember(roomId);
-          allow create: if isRoomMember(roomId) || (
-            incoming().senderId == "bot-solution-hero"
-            && incoming().isBot == true
-            && incoming().content is string
-            && incoming().type == "text"
-          ); 
+          allow create: if isRoomMember(roomId)
+  && isValidMessage(incoming());
           allow update: if isRoomAdmin(roomId) || (isRoomMember(roomId) && (
             incoming().diff(existing()).affectedKeys().hasOnly(['reactions'])
           ));
@@ -286,7 +362,7 @@ service cloud.firestore {
         // --- Typing State ---
         match /typing/{typingId} {
           allow read: if isRoomMember(roomId);
-          allow write: if isRoomMember(roomId) || (typingId == "bot-solution-hero");
+          allow write: if false;
         }
       }
     }

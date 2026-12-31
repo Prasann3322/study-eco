@@ -13,9 +13,10 @@ interface SidebarProps {
   channels: Channel[];
   activeChannelId?: string;
   onChannelSelect?: () => void;
+  onBrandClick?: () => void;
 }
 
-export default function Sidebar({ channels, activeChannelId, onChannelSelect }: SidebarProps) {
+export default function Sidebar({ channels, activeChannelId, onChannelSelect, onBrandClick }: SidebarProps) {
   const navigate = useNavigate();
   const { user: authUser, impersonatedUser, roomId } = useAuth();
   const user = impersonatedUser || authUser;
@@ -42,23 +43,23 @@ export default function Sidebar({ channels, activeChannelId, onChannelSelect }: 
   }, [user]);
 
   const getEffectiveStatus = (profile: any) => {
-    if (!profile) return 'offline';
-    if (profile.status === 'offline') return 'offline';
-    if (!profile.lastSeen) return 'offline';
+    if (!profile) return 'busy';
+    if (profile.status === 'offline' || profile.status === 'busy') return 'busy';
+    if (!profile.lastSeen) return 'busy';
 
     const lastSeenDate = (profile.lastSeen as any)?.toDate?.() || new Date(profile.lastSeen as any);
     const diff = (new Date().getTime() - lastSeenDate.getTime()) / 1000;
     
-    if (diff > 60) return 'offline';
+    if (diff > 120) return 'busy';
     return profile.status || 'online';
   };
 
   const getStatusColor = (status: string) => {
     switch (status) {
-      case 'online': return 'bg-[#23A559]';
-      case 'busy': return 'bg-[#F23F43]';
-      case 'idle': return 'bg-[#D97706]';
-      default: return 'bg-[#949BA4]';
+      case 'online': return 'bg-[var(--accent)]';
+      case 'busy': return 'bg-rose-500';
+      case 'idle': return 'bg-amber-400';
+      default: return 'bg-[var(--text-muted)]';
     }
   };
 
@@ -113,35 +114,40 @@ export default function Sidebar({ channels, activeChannelId, onChannelSelect }: 
   return (
     <>
       <div className="w-full md:w-60 bg-[var(--bg-secondary)] flex flex-col h-full flex-shrink-0">
-        <header className="h-16 md:h-12 px-6 md:px-4 flex items-center shadow-sm border-b border-[var(--border-subtle)] font-bold text-[var(--header-primary)] justify-between cursor-pointer hover:bg-[var(--bg-modifier-selected)] bg-[var(--bg-tertiary)]/30 backdrop-blur-md">
-          <div className="flex flex-col gap-0.5 min-w-0">
-            <span className="truncate text-sm md:text-base tracking-tight leading-tight">Study Eco</span>
-            <span className="text-[9px] font-black text-[#5865F2] uppercase tracking-[0.1em] leading-none truncate">
-              Room: {roomId || 'Global'}
+        <header
+          onClick={onBrandClick}
+          title={onBrandClick ? 'Back to Study Timer' : undefined}
+          className="h-14 px-5 flex items-center border-b border-[var(--border-subtle)] justify-between cursor-pointer hover:bg-[var(--bg-modifier-hover)] transition-colors"
+        >
+          <div className="min-w-0">
+            <span className="block truncate text-[15px] font-semibold tracking-tight text-[var(--header-primary)] leading-tight">Study Eco</span>
+            <span className="block text-[11px] font-mono text-[var(--text-muted)] truncate mt-0.5">
+              {roomId || 'Unassigned'}
             </span>
           </div>
-          <svg className="w-4 h-4 text-[var(--text-muted)] shrink-0" fill="currentColor" viewBox="0 0 20 20"><path d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z"/></svg>
+          <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0 rotate-90 opacity-60" />
         </header>
 
-        <div className="flex-1 overflow-y-auto px-4 md:px-2 py-6 md:py-3 custom-scrollbar">
-          <div className="text-[var(--text-muted)] uppercase text-[10px] md:text-[12px] font-black tracking-widest px-2 py-2 flex items-center justify-between group mb-2">
-            <span>Transmission Channels</span>
+        <div className="flex-1 overflow-y-auto px-3 py-5 custom-scrollbar">
+          <div className="text-[var(--text-muted)] text-[12px] font-medium px-2 pb-2 flex items-center justify-between">
+            <span>Channels</span>
             <button 
               onClick={() => setIsModalOpen(true)}
-              className="text-[var(--text-muted)] hover:text-[#5865F2] transition-colors cursor-pointer w-8 h-8 flex items-center justify-center rounded-lg hover:bg-[var(--bg-modifier-hover)]"
+              className="text-[var(--text-muted)] hover:text-[var(--header-primary)] transition-colors cursor-pointer w-7 h-7 flex items-center justify-center rounded-full hover:bg-[var(--bg-modifier-hover)]"
+              title="Create channel"
             >
               <Plus className="w-4 h-4" />
             </button>
           </div>
 
-        <div className="space-y-1.5 md:space-y-[2px] px-2">
+        <div className="space-y-0.5">
           {channels.map((channel) => (
             <div
               key={channel.id}
-              className={`group flex items-center px-4 md:px-2 py-3.5 md:py-1.5 rounded-xl md:rounded cursor-pointer transition-all ${
+              className={`group flex items-center px-3 py-2.5 md:py-2 rounded-lg cursor-pointer transition-colors ${
                 activeChannelId === channel.id 
-                  ? 'bg-[#5865F2]/10 md:bg-[var(--bg-modifier-selected)] text-[#5865F2] md:text-[var(--header-primary)] border border-[#5865F2]/20 md:border-transparent' 
-                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-modifier-selected)] hover:text-[var(--text-normal)] border border-transparent'
+                  ? 'bg-[var(--accent-soft)] text-[var(--header-primary)]' 
+                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-modifier-hover)] hover:text-[var(--header-primary)]'
               }`}
               onClick={() => {
                 if (editingChannelId !== channel.id) {
@@ -152,11 +158,8 @@ export default function Sidebar({ channels, activeChannelId, onChannelSelect }: 
                 }
               }}
             >
-              <div className="relative mr-3 md:mr-1.5 flex items-center justify-center h-6 w-6 md:h-5 md:w-5">
-                 {unreadCounts[channel.id] > 0 && activeChannelId !== channel.id && (
-                   <div className="absolute -left-4 md:-left-3 w-1 h-3 md:h-2 bg-white rounded-r-full" />
-                 )}
-                 <span className={`font-light text-2xl md:text-xl shrink-0 ${activeChannelId === channel.id ? 'text-[#5865F2] md:text-[var(--text-normal)]' : 'text-[#80848E]'}`}>#</span>
+              <div className="relative mr-2 flex items-center justify-center w-4">
+                 <span className={`text-[16px] font-normal shrink-0 ${activeChannelId === channel.id ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]/60'}`}>#</span>
               </div>
               
               {editingChannelId === channel.id ? (
@@ -170,12 +173,12 @@ export default function Sidebar({ channels, activeChannelId, onChannelSelect }: 
                       if (e.key === 'Escape') setEditingChannelId(null);
                     }}
                     autoFocus
-                    className="flex-1 bg-[var(--bg-tertiary)] border border-[#5865F2] rounded px-1.5 py-0.5 text-sm outline-none text-[var(--text-normal)]"
+                    className="flex-1 bg-[var(--bg-tertiary)] border border-[var(--accent)] rounded px-1.5 py-0.5 text-sm outline-none text-[var(--text-normal)]"
                   />
                   <div className="flex ml-1">
                     <button 
                       onClick={() => handleUpdateChannelName(channel.id)}
-                      className="p-1 hover:text-[#23A559] transition-colors"
+                      className="p-1 hover:text-[var(--accent)] transition-colors"
                     >
                       <Check className="w-3.5 h-3.5" />
                     </button>
@@ -190,29 +193,29 @@ export default function Sidebar({ channels, activeChannelId, onChannelSelect }: 
               ) : (
                 <>
                   <div className="flex flex-col flex-1 min-w-0">
-                    <span className={`font-black tracking-tight text-sm md:text-base md:font-medium truncate ${unreadCounts[channel.id] > 0 && activeChannelId !== channel.id ? 'text-[var(--text-normal)]' : ''}`}>
+                    <span className={`text-[14px] font-medium truncate ${unreadCounts[channel.id] > 0 && activeChannelId !== channel.id ? 'text-[var(--header-primary)] font-semibold' : ''}`}>
                       {channel.name}
                     </span>
-                    <span className="md:hidden text-[9px] font-medium text-[var(--text-muted)] truncate opacity-70">
-                      {channel.description || 'No specialized description provided.'}
+                    <span className="md:hidden text-[12px] text-[var(--text-muted)] truncate mt-0.5">
+                      {channel.description || 'Room channel'}
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
                     {unreadCounts[channel.id] > 0 && activeChannelId !== channel.id && (
-                      <div className="w-2.5 h-2.5 bg-[#F23F43] rounded-full shrink-0 animate-pulse" />
+                      <div className="w-2 h-2 bg-rose-500 rounded-full shrink-0" />
                     )}
                     {mentions[channel.id] > 0 && activeChannelId !== channel.id && (
-                      <div className="bg-[#F23F43] text-white text-[10px] font-bold px-2 py-0.5 rounded-full min-w-[20px] text-center">
+                      <div className="bg-rose-500 text-white text-[10px] font-semibold px-1.5 py-0.5 rounded-full min-w-[18px] text-center">
                         {mentions[channel.id]}
                       </div>
                     )}
                     <button
                       onClick={(e) => startEditing(e, channel)}
-                      className="hidden group-hover:block p-1.5 text-[var(--text-muted)] hover:text-[var(--text-normal)] transition-colors hover:bg-[var(--bg-modifier-hover)] rounded-lg"
+                      className="hidden group-hover:block p-1 text-[var(--text-muted)] hover:text-[var(--header-primary)] transition-colors rounded-full"
                     >
                       <Edit2 className="w-3.5 h-3.5" />
                     </button>
-                    <ChevronRight className="md:hidden w-4 h-4 text-[var(--text-muted)] opacity-30" />
+                    <ChevronRight className="md:hidden w-4 h-4 text-[var(--text-muted)] opacity-40" />
                   </div>
                 </>
               )}
@@ -222,28 +225,28 @@ export default function Sidebar({ channels, activeChannelId, onChannelSelect }: 
       </div>
 
       {/* User Panel */}
-      <footer className="hidden md:flex h-14 bg-[var(--bg-tertiary)] px-2 items-center justify-between border-t border-[var(--border-subtle)]">
+      <footer className="hidden md:flex h-14 bg-[var(--bg-secondary)] px-3 items-center justify-between border-t border-[var(--border-subtle)]">
         <div 
           onClick={() => navigate('/profile')}
-          className="flex items-center gap-2 hover:bg-[var(--bg-modifier-selected)] p-1 rounded cursor-pointer flex-1 min-w-0 mr-1 transition-colors group/user"
+          className="flex items-center gap-2.5 hover:bg-[var(--bg-modifier-hover)] p-1.5 rounded-lg cursor-pointer flex-1 min-w-0 mr-1 transition-colors"
           title="My Profile"
         >
-          <div className="relative">
+          <div className="relative shrink-0">
             {currentUserProfile?.photoURL ? (
               <img 
                 src={currentUserProfile.photoURL} 
                 alt="Avatar" 
-                className="w-8 h-8 rounded-full bg-[var(--bg-primary)] object-cover"
+                className="w-8 h-8 rounded-full bg-[var(--bg-tertiary)] object-cover"
               />
             ) : (
-              <div className="w-8 h-8 rounded-full bg-[#5865F2] flex items-center justify-center font-bold text-xs text-white uppercase">
+              <div className="w-8 h-8 rounded-full bg-[var(--accent)] flex items-center justify-center font-semibold text-xs text-[var(--accent-text-on)] uppercase">
                 {(currentUserProfile?.displayName || user?.displayName)?.slice(0, 2)}
               </div>
             )}
-            <div className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 ${getStatusColor(effectiveStatus)} border-2 border-[var(--bg-tertiary)] rounded-full transition-colors`} />
+            <div className={`absolute bottom-0 right-0 w-2.5 h-2.5 ${getStatusColor(effectiveStatus)} border-2 border-[var(--bg-secondary)] rounded-full`} />
           </div>
           <div className="text-[13px] leading-tight overflow-hidden">
-            <div className="font-bold text-[var(--header-primary)] truncate group-hover/user:text-[var(--text-normal)] transition-colors">
+            <div className="font-medium text-[var(--header-primary)] truncate">
               {currentUserProfile?.displayName || user?.displayName}
             </div>
             <div className="text-[var(--text-muted)] text-[11px] capitalize">
@@ -252,13 +255,13 @@ export default function Sidebar({ channels, activeChannelId, onChannelSelect }: 
           </div>
         </div>
 
-        <div className="flex text-[var(--text-muted)] px-1 gap-1">
+        <div className="flex text-[var(--text-muted)] gap-0.5">
           <button 
             onClick={() => {
               soundService.play(SOUNDS.CLICK);
               requestPermission();
             }}
-            className={`p-1.5 hover:bg-[var(--bg-modifier-selected)] rounded cursor-pointer transition-colors ${notificationsEnabled ? 'text-[#23A559]' : ''}`}
+            className={`p-1.5 hover:bg-[var(--bg-modifier-hover)] rounded-full cursor-pointer transition-colors ${notificationsEnabled ? 'text-[var(--accent)]' : ''}`}
             title={notificationsEnabled ? "Notifications Enabled" : "Enable Notifications"}
           >
             <Bell className="w-4 h-4" />
@@ -268,7 +271,7 @@ export default function Sidebar({ channels, activeChannelId, onChannelSelect }: 
               soundService.play(SOUNDS.CLICK);
               navigate('/profile');
             }}
-            className="p-1.5 hover:bg-[var(--bg-modifier-selected)] rounded cursor-pointer transition-colors"
+            className="p-1.5 hover:bg-[var(--bg-modifier-hover)] rounded-full cursor-pointer transition-colors"
             title="User Settings"
           >
             <Settings className="w-4 h-4" />
@@ -289,66 +292,67 @@ export default function Sidebar({ channels, activeChannelId, onChannelSelect }: 
               className="absolute inset-0 bg-black/60 backdrop-blur-sm"
             />
             <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 20 }}
-              className="relative w-full max-w-[440px] bg-[var(--bg-primary)] rounded-md shadow-2xl overflow-hidden"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 8 }}
+              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+              className="relative w-full max-w-[420px] bg-[var(--bg-primary)] border border-[var(--border-subtle)] rounded-2xl overflow-hidden"
             >
-              <div className="p-6">
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-2xl font-bold text-[var(--header-primary)]">Create Channel</h2>
+              <div className="p-7">
+                <div className="flex items-center justify-between mb-2">
+                  <h2 className="text-[20px] font-semibold tracking-tight text-[var(--header-primary)]">Create channel</h2>
                   <button 
                     onClick={() => setIsModalOpen(false)}
-                    className="text-[var(--text-muted)] hover:text-[var(--header-primary)] transition-colors"
+                    className="h-8 w-8 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--header-primary)] hover:bg-[var(--header-primary)]/[0.06] transition-colors cursor-pointer"
                   >
-                    <X className="w-6 h-6" />
+                    <X className="w-4 h-4" />
                   </button>
                 </div>
-                <p className="text-[var(--text-muted)] text-sm mb-6">
-                  Channels are where your members communicate. They're best when organized around a topic — like #development.
+                <p className="text-[var(--text-muted)] text-[13px] mb-7">
+                  Organize discussions around a subject or study topic.
                 </p>
 
                 <form onSubmit={handleCreateChannel} className="space-y-6">
                   <div>
-                    <label className="block text-xs font-bold text-[var(--text-muted)] uppercase mb-2">Channel Name</label>
+                    <label className="block text-[12px] font-medium text-[var(--text-muted)] mb-1">Channel name</label>
                     <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[#80848E] font-light text-xl">#</span>
+                      <span className="absolute left-0 top-1/2 -translate-y-1/2 text-[var(--text-muted)] text-[15px]">#</span>
                       <input 
                         type="text" 
                         value={newChannelName}
                         onChange={(e) => setNewChannelName(e.target.value)}
-                        placeholder="new-channel"
+                        placeholder="organic-chemistry"
                         autoFocus
-                        className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] p-2.5 pl-8 rounded outline-none focus:ring-1 focus:ring-[#5865F2] transition-colors"
+                        className="eco-field pl-5"
                         required
                       />
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-[var(--text-muted)] uppercase mb-2">Description (Optional)</label>
+                    <label className="block text-[12px] font-medium text-[var(--text-muted)] mb-1">Description (optional)</label>
                     <textarea 
                       value={newChannelDesc}
                       onChange={(e) => setNewChannelDesc(e.target.value)}
                       placeholder="What is this channel about?"
-                      className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] p-2.5 rounded outline-none focus:ring-1 focus:ring-[#5865F2] transition-colors resize-none h-24"
+                      className="w-full bg-transparent text-[var(--header-primary)] placeholder:text-[var(--text-muted)]/60 border-0 border-b border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none py-2.5 text-[14px] resize-none h-20 transition-colors"
                     />
                   </div>
 
-                  <div className="flex items-center justify-end gap-4 mt-8">
+                  <div className="flex items-center justify-end gap-3 pt-2">
                     <button 
                       type="button"
                       onClick={() => setIsModalOpen(false)}
-                      className="text-[var(--text-normal)] hover:underline text-sm font-medium"
+                      className="eco-btn-soft h-10 px-5 text-[13px]"
                     >
                       Cancel
                     </button>
                     <button 
                       type="submit" 
                       disabled={loading || !newChannelName.trim()}
-                      className="bg-[#5865F2] text-white px-6 py-2.5 rounded font-medium hover:bg-[#4752C4] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="eco-btn-primary h-10 px-6 text-[13px]"
                     >
-                      {loading ? 'Creating...' : 'Create Channel'}
+                      {loading ? 'Creating...' : 'Create'}
                     </button>
                   </div>
                 </form>

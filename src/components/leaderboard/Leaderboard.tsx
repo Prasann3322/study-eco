@@ -1,41 +1,32 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { db, auth } from '../../lib/firebase';
-import { collection, query, where, onSnapshot, limit, Timestamp, orderBy } from 'firebase/firestore';
+import { useState, useEffect, useMemo, useCallback } from 'react';
+import { db } from '../../lib/firebase';
+import {
+  collection,
+  query,
+  where,
+  onSnapshot,
+  getDocs,
+  limit,
+  Timestamp,
+  orderBy,
+} from 'firebase/firestore';
 import { motion, AnimatePresence } from 'motion/react';
 import { useAuth } from '../../context/AuthContext';
-import { 
-  X,
-  Trophy, 
-  Medal, 
-  Crown, 
-  Star, 
-  Activity, 
-  TrendingUp, 
-  Zap,
-  ArrowUpRight,
-  User as UserIcon,
-  Search,
-  Timer,
-  Gauge,
-  Cpu,
-  History,
-  ShieldCheck
-} from 'lucide-react';
-import { 
-  format, 
-  startOfWeek, 
-  endOfWeek, 
-  startOfMonth, 
-  endOfMonth, 
-  isToday,
+import { ArrowLeft, X, Trophy, Search, Users, Globe, RefreshCw } from 'lucide-react';
+import {
+  format,
+  startOfWeek,
+  endOfWeek,
+  startOfMonth,
+  endOfMonth,
   parse,
   eachDayOfInterval,
-  isSameDay
+  isSameDay,
 } from 'date-fns';
-import { Tooltip } from 'react-tooltip';
-import 'react-tooltip/dist/react-tooltip.css';
-
 import { ADMIN_EMAILS } from '../../lib/admin';
+
+type LeaderboardScope = 'room' | 'global';
+type TimeTab = 'daily' | 'weekly' | 'monthly' | 'all-time';
 
 interface StatDoc {
   id: string;
@@ -47,25 +38,46 @@ interface StatDoc {
   ankiRevision?: number;
   practiceQuestions?: number;
   studyHours?: number;
-  scoreBreakdown: {
-    tasks: number;
-    flashcards?: number;
-    anki?: number;
-    questions: number;
-    hours: number;
-  };
   date: string;
   updatedAt: Timestamp;
 }
 
+interface RankedMember {
+  userId: string;
+  name: string;
+  photo: string | null | undefined;
+  roomId: string;
+  total: number;
+  entries: number;
+  wins: number;
+}
+
+const getMillis = (ts: any): number => {
+  if (!ts) return 0;
+  if (typeof ts.toMillis === 'function') return ts.toMillis();
+  if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+  return 0;
+};
+
+const isRankedMember = (u: any): boolean =>
+  !ADMIN_EMAILS.includes(u?.email) && u?.role !== 'admin';
+
 export default function Leaderboard({ onClose }: { onClose?: () => void }) {
   const { user: authUser, impersonatedUser, roomId } = useAuth();
   const user = impersonatedUser || authUser;
-  
-  const [allStats, setAllStats] = useState<StatDoc[]>([]);
-  const [allUsers, setAllUsers] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'daily' | 'weekly' | 'monthly' | 'all-time'>('daily');
+
+  const [scope, setScope] = useState<LeaderboardScope>('room');
+  const [roomStats, setRoomStats] = useState<StatDoc[]>([]);
+  const [roomUsers, setRoomUsers] = useState<any[]>([]);
+  const [roomLoading, setRoomLoading] = useState(true);
+
+  const [globalStats, setGlobalStats] = useState<StatDoc[]>([]);
+  const [globalUsers, setGlobalUsers] = useState<any[]>([]);
+  const [globalLoading, setGlobalLoading] = useState(false);
+  const [globalLoadedOnce, setGlobalLoadedOnce] = useState(false);
+  const [globalError, setGlobalError] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<TimeTab>('daily');
   const [hoveredDayIdx, setHoveredDayIdx] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [currentDate, setCurrentDate] = useState(new Date());
@@ -73,54 +85,49 @@ export default function Leaderboard({ onClose }: { onClose?: () => void }) {
   const todayStr = useMemo(() => format(currentDate, 'yyyy-MM-dd'), [currentDate]);
 
   useEffect(() => {
-    // Refresh date every minute to handle day/week/month transitions
     const timer = setInterval(() => {
       const now = new Date();
-      if (now.getDate() !== currentDate.getDate()) {
-        setCurrentDate(now);
-      }
+      if (now.getDate() !== currentDate.getDate()) setCurrentDate(now);
     }, 60000);
     return () => clearInterval(timer);
   }, [currentDate]);
 
+  // Live subscription for the user's own room
   useEffect(() => {
-    if (!roomId) return;
+    if (!roomId) {
+      setRoomLoading(false);
+      return;
+    }
 
-    // Sync Users belonging to the current room
-    const usersQ = query(
-      collection(db, 'users'),
-      where('roomId', '==', roomId),
-      limit(500)
+    setRoomLoading(true);
+    const usersQ = query(collection(db, 'users'), where('roomId', '==', roomId), limit(500));
+    const unsubscribeUsers = onSnapshot(
+      usersQ,
+      (snapshot) => {
+        const users = snapshot.docs
+          .map((d) => ({ uid: d.id, ...d.data() }))
+          .filter(isRankedMember);
+        setRoomUsers(users);
+      },
+      (err) => console.warn('[Leaderboard] Error subscribing to room users:', err)
     );
-    const unsubscribeUsers = onSnapshot(usersQ, (snapshot) => {
-      const users = snapshot.docs
-        .map(doc => ({
-          uid: doc.id,
-          ...doc.data()
-        }))
-        .filter((u: any) => !ADMIN_EMAILS.includes(u.email) && u.role !== 'admin');
-      setAllUsers(users);
-    }, (err) => {
-      console.warn('[Leaderboard] Error subscribing to users list:', err);
-    });
 
-    const q = query(
+    const statsQ = query(
       collection(db, 'rooms', roomId, 'globalDailyStats'),
       orderBy('date', 'desc'),
       limit(1000)
     );
-
-    const unsubscribeStats = onSnapshot(q, (snapshot) => {
-      const stats = snapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      })) as StatDoc[];
-      setAllStats(stats);
-      setLoading(false);
-    }, (error) => {
-      console.error("Leaderboard Sync Error:", error);
-      setLoading(false);
-    });
+    const unsubscribeStats = onSnapshot(
+      statsQ,
+      (snapshot) => {
+        setRoomStats(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as StatDoc[]);
+        setRoomLoading(false);
+      },
+      (error) => {
+        console.error('[Leaderboard] Room stats sync error:', error);
+        setRoomLoading(false);
+      }
+    );
 
     return () => {
       unsubscribeUsers();
@@ -128,138 +135,221 @@ export default function Leaderboard({ onClose }: { onClose?: () => void }) {
     };
   }, [roomId]);
 
-  const aggregatedRanks = useMemo(() => {
-    const dailyMap = new Map<string, any>();
-    const weeklyMap = new Map<string, any>();
-    const monthlyMap = new Map<string, any>();
-    const allTimeMap = new Map<string, any>();
+  // One-shot cross-room fetch for all users across the entire application
+  const fetchGlobalLeaderboard = useCallback(async () => {
+    setGlobalLoading(true);
+    setGlobalError(null);
+    try {
+      const usersSnap = await getDocs(query(collection(db, 'users'), limit(500)));
+      const allAppUsers = usersSnap.docs
+        .map((d) => ({ uid: d.id, ...d.data() }) as any)
+        .filter(isRankedMember);
 
-    // For win tracking
+      setGlobalUsers(allAppUsers);
+
+      // Collect every unique roomId across all users (plus 'global' and current roomId)
+      const roomIdSet = new Set<string>(['global']);
+      if (roomId) roomIdSet.add(roomId);
+      allAppUsers.forEach((u) => {
+        const rid = typeof u.roomId === 'string' && u.roomId.trim() ? u.roomId.trim() : 'global';
+        roomIdSet.add(rid);
+      });
+
+      const roomIds = Array.from(roomIdSet);
+      const statRequests: Promise<StatDoc[]>[] = roomIds.map(async (rid) => {
+        const snap = await getDocs(
+          query(collection(db, 'rooms', rid, 'globalDailyStats'), orderBy('date', 'desc'), limit(1000))
+        );
+        return snap.docs.map((d) => ({ id: d.id, ...d.data() })) as StatDoc[];
+      });
+
+      // Also read top-level fallback collection for legacy users without a roomId
+      statRequests.push(
+        (async () => {
+          const snap = await getDocs(
+            query(collection(db, 'globalDailyStats'), orderBy('date', 'desc'), limit(1000))
+          );
+          return snap.docs.map((d) => ({ id: d.id, ...d.data() })) as StatDoc[];
+        })()
+      );
+
+      const results = await Promise.allSettled(statRequests);
+      const combined: StatDoc[] = [];
+      let succeededCount = 0;
+
+      results.forEach((res) => {
+        if (res.status === 'fulfilled') {
+          succeededCount += 1;
+          combined.push(...res.value);
+        } else {
+          console.warn('[Leaderboard] Global room stats fetch skipped:', res.reason);
+        }
+      });
+
+      if (succeededCount === 0 && results.length > 0) {
+        setGlobalError('Unable to load global rankings right now. Please try again.');
+      } else {
+        setGlobalStats(combined);
+      }
+      setGlobalLoadedOnce(true);
+    } catch (err) {
+      console.error('[Leaderboard] Global leaderboard fetch error:', err);
+      setGlobalError('Unable to load global rankings right now. Please try again.');
+    } finally {
+      setGlobalLoading(false);
+    }
+  }, [roomId]);
+
+  useEffect(() => {
+    if (scope === 'global' && !globalLoadedOnce && !globalLoading) {
+      fetchGlobalLeaderboard();
+    }
+  }, [scope, globalLoadedOnce, globalLoading, fetchGlobalLeaderboard]);
+
+  const activeUsers = scope === 'global' ? globalUsers : roomUsers;
+  const activeStats = scope === 'global' ? globalStats : roomStats;
+  const loading = scope === 'global' ? globalLoading && !globalLoadedOnce : roomLoading;
+
+  const userById = useMemo(() => {
+    const map = new Map<string, any>();
+    activeUsers.forEach((u) => map.set(u.uid, u));
+    return map;
+  }, [activeUsers]);
+
+  const aggregatedRanks = useMemo(() => {
+    const dailyMap = new Map<string, RankedMember>();
+    const weeklyMap = new Map<string, RankedMember>();
+    const monthlyMap = new Map<string, RankedMember>();
+    const allTimeMap = new Map<string, RankedMember>();
     const dayWinners = new Map<string, { userId: string; score: number }>();
 
-    // Pre-initialize maps with all users (default 0 points)
     const breakdownAggregation = {
-      daily: new Map<string, any>(),
-      weekly: new Map<string, any>(),
-      monthly: new Map<string, any>(),
-      allTime: new Map<string, any>(),
+      daily: new Map<string, { hours: number; flashcards: number; questions: number }>(),
+      weekly: new Map<string, { hours: number; flashcards: number; questions: number }>(),
+      monthly: new Map<string, { hours: number; flashcards: number; questions: number }>(),
+      allTime: new Map<string, { hours: number; flashcards: number; questions: number }>(),
     };
 
-    allUsers.forEach(user => {
-      const baseObj = {
-        userId: user.uid,
-        name: user.displayName || 'Unknown Driver',
-        photo: user.photoURL,
+    activeUsers.forEach((u) => {
+      const baseObj: RankedMember = {
+        userId: u.uid,
+        name: u.displayName || 'Student',
+        photo: u.photoURL,
+        roomId: typeof u.roomId === 'string' && u.roomId.trim() ? u.roomId.trim() : 'global',
         total: 0,
         entries: 0,
         wins: 0,
-        breakdown: { tasks: 0, flashcards: 0, questions: 0, hours: 0 }
       };
-
       const baseBreakdown = { hours: 0, flashcards: 0, questions: 0 };
 
-      dailyMap.set(user.uid, { ...baseObj });
-      weeklyMap.set(user.uid, { ...baseObj });
-      monthlyMap.set(user.uid, { ...baseObj });
-      allTimeMap.set(user.uid, { ...baseObj });
+      dailyMap.set(u.uid, { ...baseObj });
+      weeklyMap.set(u.uid, { ...baseObj });
+      monthlyMap.set(u.uid, { ...baseObj });
+      allTimeMap.set(u.uid, { ...baseObj });
 
-      breakdownAggregation.daily.set(user.uid, { ...baseBreakdown });
-      breakdownAggregation.weekly.set(user.uid, { ...baseBreakdown });
-      breakdownAggregation.monthly.set(user.uid, { ...baseBreakdown });
-      breakdownAggregation.allTime.set(user.uid, { ...baseBreakdown });
+      breakdownAggregation.daily.set(u.uid, { ...baseBreakdown });
+      breakdownAggregation.weekly.set(u.uid, { ...baseBreakdown });
+      breakdownAggregation.monthly.set(u.uid, { ...baseBreakdown });
+      breakdownAggregation.allTime.set(u.uid, { ...baseBreakdown });
     });
 
-    // Week structure: Sunday to Saturday
     const weekStart = startOfWeek(currentDate, { weekStartsOn: 0 }).getTime();
     const weekEnd = endOfWeek(currentDate, { weekStartsOn: 0 }).getTime();
     const monthStart = startOfMonth(currentDate).getTime();
     const monthEnd = endOfMonth(currentDate).getTime();
 
-    // First pass: Deduplicate stats by user and date, keeping only the latest updated record
     const uniqueStatsMap = new Map<string, StatDoc>();
-    allStats.forEach(stat => {
+    activeStats.forEach((stat) => {
+      if (!stat?.userId || !stat?.date) return;
       const key = `${stat.userId}_${stat.date}`;
       const existing = uniqueStatsMap.get(key);
-      const statTime = stat.updatedAt?.toMillis() || 0;
-      const existingTime = existing?.updatedAt?.toMillis() || 0;
-      
-      if (!existing || statTime > existingTime) {
+      if (!existing || getMillis(stat.updatedAt) > getMillis(existing.updatedAt)) {
         uniqueStatsMap.set(key, stat);
       }
     });
 
-    const uniqueStats = Array.from(uniqueStatsMap.values());
+    uniqueStatsMap.forEach((stat) => {
+      if (!userById.has(stat.userId)) return;
 
-    // Second pass: Calculate points and daily winners
-    uniqueStats.forEach(stat => {
-      const statDate = parse(stat.date, 'yyyy-MM-dd', new Date());
-      const statTime = statDate.getTime();
-      
+      const parsedDate = parse(stat.date, 'yyyy-MM-dd', new Date());
+      const statTime = parsedDate.getTime();
+      if (Number.isNaN(statTime)) return;
+
       const statScore = Number(stat.dailyPointScore) || 0;
-      
-      // Ensure the statistic belongs to a valid non-admin user (in allUsers)
-      const isRegisteredUser = allUsers.some(u => u.uid === stat.userId);
-      if (isRegisteredUser) {
-        // Track potential winner for this specific day
-        const currentDayWinner = dayWinners.get(stat.date);
-        if (!currentDayWinner || statScore > currentDayWinner.score) {
-          dayWinners.set(stat.date, { userId: stat.userId, score: statScore });
-        }
+
+      const cur = dayWinners.get(stat.date);
+      if (!cur || statScore > cur.score) {
+        dayWinners.set(stat.date, { userId: stat.userId, score: statScore });
       }
 
-      const updateData = (map: Map<string, any>, breakdownMap: Map<string, any>, isPeriodMatch: boolean, isExactDay: boolean) => {
-        const userStats = map.get(stat.userId);
-        const bStats = breakdownMap.get(stat.userId);
-        
-        if (userStats && bStats && (isPeriodMatch || isExactDay)) {
-          userStats.total += statScore;
-          userStats.entries += 1;
-          
-          bStats.hours += Number(stat.studyHours) || 0;
-          bStats.flashcards += Number(stat.flashcardsRevision || stat.ankiRevision) || 0;
-          bStats.questions += Number(stat.practiceQuestions) || 0;
+      const updateData = (
+        map: Map<string, RankedMember>,
+        bMap: Map<string, { hours: number; flashcards: number; questions: number }>,
+        match: boolean
+      ) => {
+        if (!match) return;
+        const us = map.get(stat.userId);
+        const bs = bMap.get(stat.userId);
+        if (us && bs) {
+          us.total += statScore;
+          us.entries += 1;
+          bs.hours += Number(stat.studyHours) || 0;
+          bs.flashcards += Number(stat.flashcardsRevision || stat.ankiRevision) || 0;
+          bs.questions += Number(stat.practiceQuestions) || 0;
         }
       };
 
-      updateData(allTimeMap, breakdownAggregation.allTime, true, false);
-      updateData(monthlyMap, breakdownAggregation.monthly, statTime >= monthStart && statTime <= monthEnd, false);
-      updateData(weeklyMap, breakdownAggregation.weekly, statTime >= weekStart && statTime <= weekEnd, false);
-      updateData(dailyMap, breakdownAggregation.daily, stat.date === todayStr, false);
+      updateData(allTimeMap, breakdownAggregation.allTime, true);
+      updateData(
+        monthlyMap,
+        breakdownAggregation.monthly,
+        statTime >= monthStart && statTime <= monthEnd
+      );
+      updateData(
+        weeklyMap,
+        breakdownAggregation.weekly,
+        statTime >= weekStart && statTime <= weekEnd
+      );
+      updateData(dailyMap, breakdownAggregation.daily, stat.date === todayStr);
     });
 
-    // Second pass: Attribute wins (only for current week/month)
     dayWinners.forEach((winner, date) => {
-      const winnerDate = parse(date, 'yyyy-MM-dd', new Date());
-      const winnerTime = winnerDate.getTime();
-
+      const winnerTime = parse(date, 'yyyy-MM-dd', new Date()).getTime();
+      if (Number.isNaN(winnerTime)) return;
       if (winnerTime >= weekStart && winnerTime <= weekEnd) {
-        const user = weeklyMap.get(winner.userId);
-        if (user) user.wins += 1;
+        const u = weeklyMap.get(winner.userId);
+        if (u) u.wins += 1;
       }
       if (winnerTime >= monthStart && winnerTime <= monthEnd) {
-        const user = monthlyMap.get(winner.userId);
-        if (user) user.wins += 1;
+        const u = monthlyMap.get(winner.userId);
+        if (u) u.wins += 1;
       }
     });
 
-    const sortFn = (a: any, b: any) => b.total - a.total;
+    const sortFn = (a: RankedMember, b: RankedMember) =>
+      b.total - a.total || b.entries - a.entries || a.name.localeCompare(b.name);
 
-    // Weekly Champions Calculation (Sunday to Saturday)
-    const sunStart = startOfWeek(currentDate, { weekStartsOn: 0 });
-    const satEnd = endOfWeek(currentDate, { weekStartsOn: 0 });
-    const weekDays = eachDayOfInterval({ start: sunStart, end: satEnd });
-    
-    const weekChampions = weekDays.map(day => {
-      const dateKey = format(day, 'yyyy-MM-dd');
-      const winner = dayWinners.get(dateKey);
-      const user = winner ? allUsers.find(u => u.uid === winner.userId) : null;
+    const weekDays = eachDayOfInterval({
+      start: startOfWeek(currentDate, { weekStartsOn: 0 }),
+      end: endOfWeek(currentDate, { weekStartsOn: 0 }),
+    });
+
+    const weekChampions = weekDays.map((day) => {
+      const winner = dayWinners.get(format(day, 'yyyy-MM-dd'));
+      const winnerUser = winner ? userById.get(winner.userId) : null;
       return {
         date: day,
-        winner: user ? {
-          name: user.displayName || 'TBD',
-          photo: user.photoURL,
-          score: winner?.score || 0
-        } : null
+        winner: winnerUser
+          ? {
+              name: winnerUser.displayName || 'Student',
+              photo: winnerUser.photoURL,
+              roomId:
+                typeof winnerUser.roomId === 'string' && winnerUser.roomId.trim()
+                  ? winnerUser.roomId.trim()
+                  : 'global',
+              score: winner?.score || 0,
+            }
+          : null,
       };
     });
 
@@ -269,447 +359,569 @@ export default function Leaderboard({ onClose }: { onClose?: () => void }) {
       monthly: Array.from(monthlyMap.values()).sort(sortFn),
       allTime: Array.from(allTimeMap.values()).sort(sortFn),
       breakdowns: breakdownAggregation,
-      weekChampions
+      weekChampions,
     };
-  }, [allStats, todayStr, allUsers, currentDate]);
+  }, [activeStats, todayStr, activeUsers, userById, currentDate]);
+
+  const tabKey = activeTab === 'all-time' ? 'allTime' : activeTab;
+  const fullRanking = aggregatedRanks[tabKey];
 
   const currentRanking = useMemo(() => {
-    let list = aggregatedRanks[activeTab === 'all-time' ? 'allTime' : activeTab];
+    let list = fullRanking;
     if (searchQuery.trim()) {
-      list = list.filter(u => u.name.toLowerCase().includes(searchQuery.toLowerCase()));
+      const q = searchQuery.toLowerCase();
+      list = list.filter(
+        (u) =>
+          u.name.toLowerCase().includes(q) ||
+          (scope === 'global' && u.roomId.toLowerCase().includes(q))
+      );
     }
     return list.slice(0, 100);
-  }, [aggregatedRanks, activeTab, searchQuery]);
+  }, [fullRanking, searchQuery, scope]);
 
-  const currentBreakdowns = aggregatedRanks.breakdowns[activeTab === 'all-time' ? 'allTime' : activeTab];
+  const currentBreakdowns = aggregatedRanks.breakdowns[tabKey];
 
-  const getPerfLevel = (score: number) => {
-    let avg = score;
-    if (activeTab === 'weekly') avg = score / 7;
-    if (activeTab === 'monthly') avg = score / 30;
-    if (activeTab === 'all-time') avg = score / 100;
+  const currentUserStanding = useMemo(() => {
+    if (!user?.uid) return null;
+    const idx = fullRanking.findIndex((u) => u.userId === user.uid);
+    if (idx === -1) return null;
+    const entry = fullRanking[idx];
+    const breakdown = currentBreakdowns.get(user.uid) || {
+      hours: 0,
+      flashcards: 0,
+      questions: 0,
+    };
+    return {
+      rank: idx + 1,
+      totalMembers: fullRanking.length,
+      entry,
+      breakdown,
+    };
+  }, [fullRanking, currentBreakdowns, user?.uid]);
 
-    if (avg < 40) return { label: 'Rookie', color: 'var(--text-muted)', class: 'bg-[var(--bg-modifier-hover)] text-[var(--text-muted)]' };
-    if (avg < 70) return { label: 'Disciplined', color: 'var(--color-discord-blurple)', class: 'bg-[#5865F2]/10 text-[#5865F2]' };
-    if (avg < 85) return { label: 'Elite', color: '#23A559', class: 'bg-[#23A559]/10 text-[#23A559]' };
-    if (avg < 95) return { label: 'Master', color: '#D97706', class: 'bg-[#D97706]/10 text-[#D97706]' };
-    return { label: 'Legendary', color: '#ED4245', class: 'bg-[#ED4245]/10 text-[#ED4245]' };
-  };
-
-  const getEffectiveStatus = (user: any) => {
-    if (!user) return 'offline';
-    if (user.status === 'offline') return 'offline';
-    if (!user.lastSeen) return 'offline';
-
-    const lastSeenDate = (user.lastSeen as any)?.toDate?.() || new Date(user.lastSeen as any);
-    const diff = (new Date().getTime() - lastSeenDate.getTime()) / 1000;
-    
-    if (diff > 60) return 'offline'; // Heartbeat lost, mark as offline
-    return user.status || 'online';
+  const getEffectiveStatus = (u: any) => {
+    if (!u || u.status === 'offline' || u.status === 'busy' || !u.lastSeen) return 'busy';
+    const lastSeenDate = (u.lastSeen as any)?.toDate?.() || new Date(u.lastSeen as any);
+    if ((new Date().getTime() - lastSeenDate.getTime()) / 1000 > 120) return 'busy';
+    return u.status || 'online';
   };
 
   const getStatusColor = (status: string) => {
-    switch (status) {
-      case 'online': return 'bg-[#23A559]';
-      case 'busy': return 'bg-[#F23F43]';
-      case 'idle': return 'bg-[#F0B232]';
-      default: return 'bg-[#949BA4]';
-    }
+    if (status === 'online') return 'bg-[var(--accent)]';
+    if (status === 'idle') return 'bg-amber-400';
+    return 'bg-rose-500';
   };
 
   const top3 = currentRanking.slice(0, 3);
 
+  const periodSubtitle = useMemo(() => {
+    if (activeTab === 'daily') return format(currentDate, 'EEEE, MMMM d');
+    if (activeTab === 'weekly') {
+      return `${format(startOfWeek(currentDate, { weekStartsOn: 0 }), 'MMM d')} – ${format(
+        endOfWeek(currentDate, { weekStartsOn: 0 }),
+        'MMM d'
+      )}`;
+    }
+    if (activeTab === 'monthly') return format(currentDate, 'MMMM yyyy');
+    return 'All-time totals';
+  }, [activeTab, currentDate]);
+
+  const handleJumpToSelf = () => {
+    if (!user?.uid) return;
+    const el = document.getElementById(`leaderboard-row-${user.uid}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  };
+
   return (
-    <div className="bg-[var(--bg-secondary)] rounded-3xl border border-[var(--border-subtle)] overflow-hidden flex flex-col shadow-2xl h-full relative font-sans group/board">
-      <Tooltip 
-        id="leaderboard-tooltip" 
-        className="!bg-[#111214] !text-[var(--text-normal)] !p-3 !rounded-xl !border !border-[var(--border-subtle)] !shadow-2xl !z-[200] !font-sans !text-[11px]" 
-      />
-      {/* Background Subtle Gradient */}
-      <div className="absolute inset-0 bg-gradient-to-br from-[#5865F2]/5 via-transparent to-transparent pointer-events-none" />
-      
-      {/* Main Header */}
-      <div className="p-5 pb-4 relative z-10 border-b border-[var(--border-subtle)]">
-        <div className="flex flex-col gap-4">
-          <div className="flex items-start justify-between">
-            <div className="space-y-0.5">
-              <div className="flex items-center gap-2 text-[#5865F2]">
-                <Trophy className="w-4 h-4" />
-                <span className="text-[10px] font-bold uppercase tracking-widest">Global Rankings</span>
-              </div>
-              <h2 className="text-2xl font-extrabold text-[var(--header-primary)] tracking-tight">
+    <div className="bg-[var(--bg-primary)] md:rounded-2xl border-0 md:border border-[var(--border-subtle)] overflow-hidden flex flex-col h-full font-sans">
+      {/* Clean Header */}
+      <header className="px-5 pt-5 pb-0 md:px-10 md:pt-7 border-b border-[var(--border-subtle)] shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+          <div className="flex items-center gap-3 min-w-0">
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="md:hidden -ml-2 flex h-9 w-9 items-center justify-center rounded-full text-[var(--header-primary)] hover:bg-[var(--header-primary)]/[0.06] transition-colors shrink-0 cursor-pointer"
+                aria-label="Back"
+              >
+                <ArrowLeft className="w-5 h-5" />
+              </button>
+            )}
+            <div className="min-w-0">
+              <h2 className="text-[20px] md:text-[26px] font-semibold text-[var(--header-primary)] tracking-tight leading-tight">
                 Leaderboard
               </h2>
-            </div>
-            
-            <div className="flex items-center gap-3">
-              {onClose && (
-                <button 
-                  onClick={onClose}
-                  className="p-2 bg-[var(--bg-tertiary)] hover:bg-[#ED4245] hover:text-white rounded-xl text-[var(--text-muted)] transition-all group/close"
-                  title="Close"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
+              <p className="text-[12px] text-[var(--text-muted)] mt-0.5 truncate">
+                {scope === 'global'
+                  ? `All users · ${periodSubtitle}`
+                  : `${roomId ? `Room ${roomId}` : 'Room'} · ${periodSubtitle}`}
+              </p>
             </div>
           </div>
 
-          <div className="flex flex-col lg:flex-row gap-3 items-center">
-            <div className="flex-1 flex flex-col gap-2 w-full">
-              <div className="flex items-center p-1 bg-[var(--bg-tertiary)] rounded-xl w-full">
-                {(['daily', 'weekly', 'monthly', 'all-time'] as const).map((tab) => (
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Room / Global Toggle */}
+            <div
+              role="tablist"
+              aria-label="Leaderboard scope"
+              className="inline-flex items-center p-0.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)]"
+            >
+              {(
+                [
+                  { id: 'room', label: 'Room', Icon: Users },
+                  { id: 'global', label: 'Global', Icon: Globe },
+                ] as const
+              ).map(({ id, label, Icon }) => {
+                const isActive = scope === id;
+                return (
                   <button
-                    key={tab}
-                    onClick={() => setActiveTab(tab)}
-                    className={`flex-1 relative px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all duration-200 flex items-center justify-center gap-2 ${
-                      activeTab === tab 
-                        ? 'bg-[var(--bg-modifier-selected)] text-[var(--header-primary)] shadow-sm' 
-                        : 'text-[var(--text-muted)] hover:text-[var(--header-primary)] hover:bg-[var(--bg-modifier-hover)]'
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => {
+                      setScope(id);
+                      setHoveredDayIdx(null);
+                    }}
+                    className={`relative flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium transition-colors cursor-pointer ${
+                      isActive
+                        ? 'text-[var(--header-primary)]'
+                        : 'text-[var(--text-muted)] hover:text-[var(--header-primary)]'
                     }`}
                   >
-                    <span className="relative z-10 capitalize">
-                      {tab === 'all-time' ? 'All Time' : tab}
-                    </span>
+                    {isActive && (
+                      <motion.span
+                        layoutId="leaderboard-scope-indicator"
+                        transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                        className="absolute inset-0 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)] shadow-xs"
+                      />
+                    )}
+                    <Icon
+                      className={`w-3.5 h-3.5 relative z-10 ${
+                        isActive ? 'text-[var(--accent)]' : ''
+                      }`}
+                    />
+                    <span className="relative z-10">{label}</span>
                   </button>
-                ))}
+                );
+              })}
+            </div>
+
+            {scope === 'global' && (
+              <button
+                type="button"
+                onClick={fetchGlobalLeaderboard}
+                disabled={globalLoading}
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--header-primary)] hover:bg-[var(--header-primary)]/[0.05] transition-colors cursor-pointer disabled:opacity-50"
+                title="Refresh global rankings"
+                aria-label="Refresh global rankings"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${globalLoading ? 'animate-spin' : ''}`} />
+              </button>
+            )}
+
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="hidden md:flex h-9 w-9 items-center justify-center rounded-full text-[var(--text-muted)] hover:text-[var(--header-primary)] hover:bg-[var(--header-primary)]/[0.06] transition-colors cursor-pointer"
+                title="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          {/* Underline Tabs */}
+          <div className="flex items-center gap-6 overflow-x-auto scrollbar-none">
+            {(['daily', 'weekly', 'monthly', 'all-time'] as const).map((tab) => {
+              const active = activeTab === tab;
+              return (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setActiveTab(tab)}
+                  className={`relative pb-3 text-[14px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'text-[var(--header-primary)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--header-primary)]'
+                  }`}
+                >
+                  {tab === 'all-time' ? 'All time' : tab.charAt(0).toUpperCase() + tab.slice(1)}
+                  {active && (
+                    <motion.span
+                      layoutId="leaderboard-tab-underline"
+                      transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                      className="absolute left-0 right-0 -bottom-[1px] h-[2px] bg-[var(--accent)]"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Underline Search */}
+          <div className="relative w-full sm:w-56 mb-2.5 sm:mb-2">
+            <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-0 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder={scope === 'global' ? 'Search users or rooms...' : 'Search members...'}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full bg-transparent pl-6 pr-2 py-1.5 text-[13px] text-[var(--header-primary)] placeholder:text-[var(--text-muted)]/60 border-0 border-b border-[var(--border-subtle)] focus:border-[var(--accent)] outline-none transition-colors"
+            />
+          </div>
+        </div>
+      </header>
+
+      <div className="flex-1 overflow-y-auto custom-scrollbar">
+        <div className="max-w-5xl mx-auto px-5 md:px-10">
+          {/* Your Rank Summary Strip */}
+          {!loading && currentUserStanding && (
+            <button
+              type="button"
+              onClick={handleJumpToSelf}
+              className="w-full mt-5 px-4 py-3 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent)]/25 flex items-center justify-between gap-4 text-left hover:border-[var(--accent)]/45 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="text-[15px] md:text-[16px] font-mono tabular-nums font-semibold text-[var(--accent)] shrink-0">
+                  #{currentUserStanding.rank}
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[13px] font-medium text-[var(--header-primary)] truncate">
+                    Your {scope === 'global' ? 'global' : 'room'} rank
+                    <span className="text-[var(--text-muted)] font-normal ml-1.5">
+                      of {currentUserStanding.totalMembers}
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-[var(--text-muted)] truncate">
+                    {activeTab === 'all-time'
+                      ? 'All time'
+                      : activeTab.charAt(0).toUpperCase() + activeTab.slice(1)}
+                    {' · '}
+                    {Math.round(currentUserStanding.breakdown.hours * 10) / 10}h ·{' '}
+                    {currentUserStanding.breakdown.flashcards} cards ·{' '}
+                    {currentUserStanding.breakdown.questions} Qs
+                  </p>
+                </div>
               </div>
-              <div className="flex items-center justify-start gap-2 px-1">
-                <Timer className="w-3 h-3 text-[var(--text-muted)]" />
-                <span className="text-[9px] font-bold text-[var(--text-muted)] uppercase tracking-tight">
-                  {activeTab === 'daily' && `Today: ${format(currentDate, 'PPP')}`}
-                  {activeTab === 'weekly' && `Week: ${format(startOfWeek(currentDate, { weekStartsOn: 0 }), 'MMM d')} - ${format(endOfWeek(currentDate, { weekStartsOn: 0 }), 'MMM d')}`}
-                  {activeTab === 'monthly' && `Month: ${format(currentDate, 'MMMM yyyy')}`}
-                  {activeTab === 'all-time' && 'Lifetime Totals'}
+              <div className="text-right shrink-0">
+                <p className="font-mono tabular-nums text-[16px] font-semibold text-[var(--accent)] leading-none">
+                  {currentUserStanding.entry.total}
+                </p>
+                <p className="text-[10px] text-[var(--text-muted)] mt-0.5">pts</p>
+              </div>
+            </button>
+          )}
+
+          {/* Global error state */}
+          {scope === 'global' && globalError && !loading && (
+            <div className="mt-5 px-4 py-3 rounded-xl border border-rose-500/30 bg-rose-500/10 flex items-center justify-between gap-3">
+              <p className="text-[13px] text-[var(--header-primary)]">{globalError}</p>
+              <button
+                type="button"
+                onClick={fetchGlobalLeaderboard}
+                className="text-[12px] font-medium text-[var(--accent)] hover:underline shrink-0 cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {/* Calm Podium Strip */}
+          {!loading && currentRanking.length > 0 && !searchQuery && activeTab !== 'weekly' && (
+            <div className="grid grid-cols-3 gap-4 sm:gap-8 py-8 border-b border-[var(--border-subtle)] items-end">
+              {[
+                { item: top3[1], rank: 2, size: 'w-12 h-12 md:w-14 md:h-14' },
+                { item: top3[0], rank: 1, size: 'w-16 h-16 md:w-20 md:h-20' },
+                { item: top3[2], rank: 3, size: 'w-11 h-11 md:w-12 md:h-12' },
+              ].map(({ item, rank, size }) => (
+                <div key={rank} className="flex flex-col items-center text-center min-w-0">
+                  {item && (
+                    <>
+                      <div
+                        className={`${size} rounded-full overflow-hidden bg-[var(--bg-tertiary)] mb-3 ring-2 ${
+                          rank === 1 ? 'ring-[var(--accent)]' : 'ring-[var(--border-subtle)]'
+                        }`}
+                      >
+                        <img
+                          src={
+                            item.photo ||
+                            `https://ui-avatars.com/api/?name=${encodeURIComponent(
+                              item.name
+                            )}&background=1f2937&color=fff`
+                          }
+                          className="w-full h-full object-cover"
+                          alt={item.name}
+                        />
+                      </div>
+                      <span
+                        className={`text-[11px] font-mono tabular-nums mb-1 ${
+                          rank === 1 ? 'text-[var(--accent)] font-semibold' : 'text-[var(--text-muted)]'
+                        }`}
+                      >
+                        #{rank}
+                      </span>
+                      <p className="text-[13px] md:text-[14px] font-medium text-[var(--header-primary)] truncate max-w-full">
+                        {item.name}
+                      </p>
+                      {scope === 'global' && (
+                        <p className="text-[10px] text-[var(--text-muted)] truncate max-w-full">
+                          {item.roomId}
+                        </p>
+                      )}
+                      <p
+                        className={`font-mono tabular-nums font-semibold mt-0.5 ${
+                          rank === 1
+                            ? 'text-[22px] text-[var(--accent)]'
+                            : 'text-[17px] text-[var(--header-primary)]'
+                        }`}
+                      >
+                        {item.total}
+                      </p>
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Weekly Champions Bar Chart with Winner Hover Tooltip */}
+          {!loading && activeTab === 'weekly' && !searchQuery && (
+            <div className="my-6 eco-panel p-5 sm:p-6">
+              <div className="flex items-baseline justify-between mb-6 pb-3 border-b border-[var(--border-subtle)]">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted)]">
+                  {scope === 'global' ? 'Global daily leaders this week' : 'Daily leaders this week'}
+                </p>
+                <span className="text-[12px] text-[var(--text-muted)]">
+                  Hover a day to see winner
                 </span>
               </div>
-            </div>
-            
-            <div className="relative w-full lg:w-64 self-start lg:mt-0">
-              <input 
-                type="text"
-                placeholder="Find a member..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full bg-[var(--bg-tertiary)] border-none focus:ring-2 focus:ring-[#5865F2]/30 rounded-xl py-2 pl-10 pr-4 text-xs text-[var(--text-normal)] outline-none transition-all placeholder:text-[var(--text-muted)]/30 shadow-inner"
-              />
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--text-muted)] opacity-50" />
-            </div>
-          </div>
-        </div>
-      </div>
 
-      {/* Podium Section */}
-      {!loading && currentRanking.length > 0 && !searchQuery && activeTab !== 'weekly' && (
-        <div className="px-4 md:px-8 py-3 md:py-6 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] relative overflow-hidden">
-          <div className="absolute inset-0 bg-gradient-to-t from-[var(--bg-tertiary)]/50 to-transparent pointer-events-none" />
-          
-          <div className="flex items-end justify-center gap-3 md:gap-6 max-w-2xl mx-auto relative z-10">
-            {/* P2 */}
-            {top3[1] && (
-              <div className="flex-1 flex flex-col items-center gap-1 md:gap-2 group cursor-pointer transition-all hover:-translate-y-1">
-                <div className="relative">
-                  <div className="w-10 h-10 md:w-14 md:h-14 rounded-2xl border-2 border-slate-400 p-0.5 md:p-1 bg-[var(--bg-tertiary)] overflow-hidden shadow-lg group-hover:shadow-slate-400/20 transition-all">
-                    <img src={top3[1].photo || `https://ui-avatars.com/api/?name=${top3[1].name}&background=64748b&color=fff`} className="w-full h-full rounded-xl object-cover" alt="" />
-                  </div>
-                  <div className="absolute -top-1.5 -right-1.5 md:-top-2 md:-right-2 bg-slate-400 text-[#1E1F22] text-[8px] md:text-[9px] font-bold w-4 h-4 md:w-5 md:h-5 flex items-center justify-center rounded-lg shadow-lg">2</div>
-                </div>
-                <div className="text-center">
-                  <p className="text-[9px] md:text-[11px] font-bold text-[var(--header-primary)] truncate max-w-[65px] md:max-w-[100px]">{top3[1].name}</p>
-                  <p className="text-[10px] md:text-sm font-black text-slate-400 leading-none">{top3[1].total}</p>
-                </div>
-              </div>
-            )}
+              <div className="h-64 pt-20 flex items-end justify-between gap-2 sm:gap-5 relative">
+                {aggregatedRanks.weekChampions.map((dayInfo, idx) => {
+                  const isDayToday = isSameDay(dayInfo.date, new Date());
+                  const score = dayInfo.winner?.score || 0;
+                  const maxScore = Math.max(
+                    100,
+                    ...aggregatedRanks.weekChampions.map((d) => d.winner?.score || 0)
+                  );
+                  const barHeight =
+                    score > 0 ? Math.min(Math.max((score / maxScore) * 100, 8), 100) : 0;
+                  const isHovered = hoveredDayIdx === idx;
+                  const active = isHovered || (hoveredDayIdx === null && isDayToday);
+                  const tooltipPosClass =
+                    idx <= 1 ? 'left-0' : idx >= 5 ? 'right-0' : 'left-1/2 -translate-x-1/2';
 
-            {/* P1 */}
-            {top3[0] && (
-              <div className="flex-1 flex flex-col items-center gap-1.5 md:gap-3 translate-y-[-6px] md:translate-y-[-10px] group cursor-pointer transition-all hover:-translate-y-3">
-                <Crown className="w-5 h-5 md:w-7 md:h-7 text-[#FEE75C] drop-shadow-[0_0_10px_rgba(254,231,92,0.4)]" />
-                <div className="relative">
-                  <div className="w-14 h-14 md:w-20 md:h-20 rounded-3xl border-4 border-[#5865F2] p-1 md:p-1.5 bg-[var(--bg-tertiary)] shadow-[0_0_50px_rgba(88,101,242,0.15)] group-hover:shadow-[0_0_60px_rgba(88,101,242,0.25)] transition-all">
-                    <img src={top3[0].photo || `https://ui-avatars.com/api/?name=${top3[0].name}&background=5865f2&color=fff`} className="w-full h-full rounded-2xl object-cover" alt="" />
-                  </div>
-                  <div className="absolute -top-1.5 -right-1.5 md:-top-3 md:-right-3 bg-[#5865F2] text-white text-[9px] md:text-[10px] font-bold w-5 h-5 md:w-8 md:h-8 flex items-center justify-center rounded-xl shadow-xl ring-4 ring-[var(--bg-secondary)]">1</div>
-                </div>
-                <div className="text-center">
-                  <p className="text-xs md:text-sm font-black text-[var(--header-primary)] tracking-tight leading-none truncate max-w-[75px] md:max-w-none">{top3[0].name}</p>
-                  <p className="text-lg md:text-2xl font-black text-[#5865F2] tracking-tighter mt-1">{top3[0].total}</p>
-                </div>
-              </div>
-            )}
+                  return (
+                    <div
+                      key={idx}
+                      onMouseEnter={() => setHoveredDayIdx(idx)}
+                      onMouseLeave={() => setHoveredDayIdx(null)}
+                      onClick={() => setHoveredDayIdx(idx === hoveredDayIdx ? null : idx)}
+                      className="relative flex-1 flex flex-col items-center h-full justify-end cursor-pointer group"
+                    >
+                      <AnimatePresence>
+                        {isHovered && (
+                          <motion.div
+                            initial={{ opacity: 0, y: 6, scale: 0.96 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            exit={{ opacity: 0, y: 4, scale: 0.96 }}
+                            transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+                            className={`absolute top-0 ${tooltipPosClass} z-20 min-w-[168px] max-w-[220px] rounded-xl bg-[var(--bg-floating)] border border-[var(--border-strong)] shadow-xl px-3.5 py-2.5 pointer-events-none`}
+                          >
+                            <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--text-muted)] mb-1.5">
+                              {format(dayInfo.date, 'EEEE, MMM d')}
+                            </p>
+                            {dayInfo.winner && score > 0 ? (
+                              <div className="flex items-center gap-2.5">
+                                <img
+                                  src={
+                                    dayInfo.winner.photo ||
+                                    `https://ui-avatars.com/api/?name=${encodeURIComponent(
+                                      dayInfo.winner.name
+                                    )}&background=1f2937&color=fff`
+                                  }
+                                  alt={dayInfo.winner.name}
+                                  className="w-8 h-8 rounded-full object-cover bg-[var(--bg-tertiary)] border border-[var(--accent)]/40 shrink-0"
+                                />
+                                <div className="min-w-0">
+                                  <p className="text-[13px] font-semibold text-[var(--header-primary)] truncate leading-tight">
+                                    {dayInfo.winner.name}
+                                  </p>
+                                  {scope === 'global' && (
+                                    <p className="text-[10px] text-[var(--text-muted)] truncate">
+                                      {dayInfo.winner.roomId}
+                                    </p>
+                                  )}
+                                  <p className="text-[12px] font-mono tabular-nums font-semibold text-[var(--accent)] mt-0.5 leading-none">
+                                    {score} pts
+                                  </p>
+                                </div>
+                              </div>
+                            ) : (
+                              <p className="text-[12px] text-[var(--text-muted)]">No scores yet</p>
+                            )}
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
 
-            {/* P3 */}
-            {top3[2] && (
-              <div className="flex-1 flex flex-col items-center gap-1 md:gap-2 group cursor-pointer transition-all hover:-translate-y-1">
-                <div className="relative">
-                  <div className="w-9 h-9 md:w-12 md:h-12 rounded-xl border-2 border-[#b45309] p-0.5 md:p-1 bg-[var(--bg-tertiary)] overflow-hidden shadow-lg group-hover:shadow-[#b45309]/20 transition-all">
-                    <img src={top3[2].photo || `https://ui-avatars.com/api/?name=${top3[2].name}&background=b45309&color=fff`} className="w-full h-full rounded-xl object-cover" alt="" />
-                  </div>
-                  <div className="absolute -top-1.5 -right-1.5 md:-top-2 md:-right-2 bg-[#b45309] text-white text-[7px] md:text-[8px] font-bold w-4 h-4 flex items-center justify-center rounded-lg shadow-lg">3</div>
-                </div>
-                <div className="text-center">
-                  <p className="text-[9px] md:text-[11px] font-bold text-[var(--header-primary)] truncate max-w-[65px] md:max-w-[100px]">{top3[2].name}</p>
-                  <p className="text-[10px] md:text-sm font-black text-[#b45309] leading-none">{top3[2].total}</p>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Weekly Winners Bar Chart */}
-      {!loading && activeTab === 'weekly' && !searchQuery && (
-        <div className="px-4 md:px-8 py-4 md:py-6 border-b border-[var(--border-subtle)] bg-[var(--bg-tertiary)]/10 relative overflow-hidden">
-          <div className="relative z-10">
-            <div className="flex items-center justify-between mb-4 md:mb-8">
-              <div className="flex items-center gap-2">
-                <Crown className="w-4 h-4 text-[#FEE75C]" />
-                <h3 className="text-[10px] font-black uppercase tracking-widest text-[var(--header-primary)]">Weekly Records</h3>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <div className="w-2 h-2 rounded-full bg-[#5865F2] animate-pulse" />
-                <span className="text-[8px] md:text-[9px] font-bold text-[var(--text-muted)] uppercase">Live Overview</span>
-              </div>
-            </div>
-
-            <div className="relative h-32 md:h-52 flex items-end justify-between px-8 md:px-12">
-              {/* Horizontal grid lines & Y-Axis */}
-              <div className="absolute inset-x-8 md:inset-x-12 bottom-6 top-0 flex flex-col justify-between pointer-events-none opacity-10">
-                {[...Array(5)].map((_, i) => (
-                  <div key={i} className="relative w-full border-t border-[var(--border-subtle)]">
-                    <span className="absolute -left-6 md:-left-8 -top-2 text-[7px] md:text-[8px] font-bold text-[var(--text-muted)]">
-                      {100 - (i * 25)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-
-              {aggregatedRanks.weekChampions.map((dayInfo, idx) => {
-                const isDayToday = isSameDay(dayInfo.date, new Date());
-                const maxScore = 100;
-                const score = dayInfo.winner?.score || 0;
-                // Boost visibility for small scores while maintaining proportionality
-                const barHeight = score > 0 ? (score / maxScore) * 100 : 0;
-                const isHighlighted = hoveredDayIdx === idx || (hoveredDayIdx === null && isDayToday);
-
-                return (
-                  <div 
-                    key={idx}
-                    className="relative flex-1 flex flex-col items-center group cursor-pointer"
-                    onMouseEnter={() => setHoveredDayIdx(idx)}
-                    onMouseLeave={() => setHoveredDayIdx(null)}
-                    onClick={() => setHoveredDayIdx(idx === hoveredDayIdx ? null : idx)}
-                  >
-                    {/* Winner Info Bubble */}
-                    <AnimatePresence>
-                      {isHighlighted && dayInfo.winner && (
-                        <motion.div 
-                          initial={{ opacity: 0, y: 10, scale: 0.9 }}
-                          animate={{ opacity: 1, y: 0, scale: 1 }}
-                          exit={{ opacity: 0, y: 10, scale: 0.9 }}
-                          className="absolute -top-16 md:-top-20 z-20 flex flex-col items-center"
-                        >
-                          <div className="bg-[var(--bg-secondary)] border border-[var(--border-subtle)] p-1.5 md:p-2 rounded-xl shadow-2xl flex items-center gap-2 min-w-[100px] md:min-w-[120px]">
-                            <img 
-                              src={dayInfo.winner.photo || `https://ui-avatars.com/api/?name=${dayInfo.winner.name}&background=5865f2&color=fff`} 
-                              className="w-6 h-6 md:w-8 md:h-8 rounded-lg object-cover border border-[var(--border-subtle)]"
-                              alt=""
-                            />
-                            <div className="flex flex-col min-w-0">
-                              <p className="text-[10px] md:text-xs font-black text-[var(--header-primary)] truncate">{dayInfo.winner.name}</p>
-                              <p className="text-[9px] md:text-[10px] font-bold text-[#5865F2]">{dayInfo.winner.score} pts</p>
-                            </div>
-                          </div>
-                          <div className="w-2 h-2 bg-[var(--bg-secondary)] border-r border-b border-[var(--border-subtle)] rotate-45 -mt-1" />
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-
-                    {/* Bar Area */}
-                    <div className="h-24 md:h-40 w-full flex items-end justify-center">
-                      <div className="relative w-6 md:w-16 h-full flex items-end">
-                        <div className="absolute inset-x-0 bottom-0 top-0 bg-[var(--bg-tertiary)]/20 rounded-t-lg md:rounded-t-xl" />
-                        <motion.div 
+                      <span className="text-[11px] font-mono tabular-nums text-[var(--text-muted)] mb-2 h-4">
+                        {active && dayInfo.winner && score > 0 ? score : ''}
+                      </span>
+                      <div className="w-full max-w-[38px] h-28 bg-[var(--header-primary)]/[0.04] rounded-t-full flex items-end overflow-hidden border border-b-0 border-[var(--border-subtle)]/70">
+                        <motion.div
                           initial={{ height: 0 }}
-                          animate={{ height: `${Math.min(Math.max(barHeight, score > 0 ? 4 : 0), 100)}%` }}
-                          transition={{ type: "spring", stiffness: 100, damping: 15 }}
-                          className={`w-full rounded-t-lg md:rounded-t-xl transition-colors duration-300 relative z-10 ${
-                            isDayToday 
-                              ? 'bg-gradient-to-t from-[#5865F2] to-[#7289DA] shadow-[0_0_20px_rgba(88,101,242,0.3)]' 
-                              : isHighlighted 
-                                ? 'bg-[#5865F2]/60' 
-                                : 'bg-[#5865F2]/20'
+                          animate={{ height: `${barHeight}%` }}
+                          transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+                          className={`w-full rounded-t-full transition-colors ${
+                            isDayToday || active
+                              ? 'bg-[var(--accent)]'
+                              : 'bg-[var(--header-primary)]/20'
+                          }`}
+                        />
+                      </div>
+                      <span
+                        className={`mt-2.5 text-[11px] transition-colors ${
+                          isHovered || isDayToday
+                            ? 'text-[var(--accent)] font-semibold'
+                            : 'text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {format(dayInfo.date, 'eee')}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Hairline Rankings Table */}
+          <div className="py-2 pb-24 md:pb-8">
+            <div className="grid grid-cols-[44px_1fr_72px] md:grid-cols-[56px_1fr_180px_84px] gap-3 py-3 text-[12px] text-[var(--text-muted)] border-b border-[var(--border-subtle)]">
+              <span>Rank</span>
+              <span>Member</span>
+              <span className="hidden md:block text-right">Hrs · Cards · Qs</span>
+              <span className="text-right">Points</span>
+            </div>
+
+            {loading ? (
+              <div className="py-16 flex justify-center">
+                <div className="w-6 h-6 border-2 border-[var(--border-subtle)] border-t-[var(--accent)] rounded-full animate-spin" />
+              </div>
+            ) : currentRanking.length === 0 ? (
+              <div className="py-20 text-center text-[var(--text-muted)]">
+                <Trophy className="w-8 h-8 mx-auto mb-3 opacity-30" />
+                <p className="text-[14px]">No matching members found.</p>
+              </div>
+            ) : (
+              <AnimatePresence mode="wait">
+                <motion.div
+                  key={`${scope}-${activeTab}`}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.14 }}
+                  className="divide-y divide-[var(--border-subtle)]"
+                >
+                  {currentRanking.map((userStats, index) => {
+                    const rank = index + 1;
+                    const isCurrentUser = user?.uid === userStats.userId;
+                    const b = currentBreakdowns?.get(userStats.userId) || {
+                      hours: 0,
+                      flashcards: 0,
+                      questions: 0,
+                    };
+                    const fullUser = userById.get(userStats.userId);
+                    const status = getEffectiveStatus(fullUser);
+
+                    return (
+                      <div
+                        key={userStats.userId}
+                        id={`leaderboard-row-${userStats.userId}`}
+                        className={`grid grid-cols-[44px_1fr_72px] md:grid-cols-[56px_1fr_180px_84px] items-center gap-3 py-3.5 px-2 -mx-2 rounded-lg transition-colors ${
+                          isCurrentUser
+                            ? 'bg-[var(--accent-soft)]'
+                            : 'hover:bg-[var(--bg-modifier-hover)]'
+                        }`}
+                      >
+                        <span
+                          className={`text-[13px] font-mono tabular-nums pl-1 ${
+                            rank === 1
+                              ? 'text-[var(--accent)] font-semibold'
+                              : 'text-[var(--text-muted)]'
                           }`}
                         >
-                          {isDayToday && !isHighlighted && dayInfo.winner && (
-                             <div className="absolute -top-6 left-1/2 -translate-x-1/2 opacity-60">
-                               <img 
-                                  src={dayInfo.winner.photo || `https://ui-avatars.com/api/?name=${dayInfo.winner.name}&background=5865f2&color=fff`} 
-                                  className="w-4 h-4 rounded-full border border-[#5865F2]"
-                                  alt=""
-                               />
-                             </div>
-                          )}
-                        </motion.div>
-                      </div>
-                    </div>
+                          {String(rank).padStart(2, '0')}
+                        </span>
 
-                    {/* Label */}
-                    <span className={`mt-3 text-[9px] md:text-[10px] font-black uppercase tracking-tighter transition-colors duration-200 ${
-                      isDayToday ? 'text-[#5865F2]' : 'text-[var(--text-muted)] group-hover:text-[var(--header-primary)]'
-                    }`}>
-                      {format(dayInfo.date, 'eee')}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* List Headers */}
-      <div className="px-4 md:px-8 py-3 bg-[var(--bg-tertiary)] text-[var(--text-muted)] text-[10px] font-bold uppercase tracking-widest grid grid-cols-[35px_1fr_60px] xs:grid-cols-[40px_1fr_60px_70px] md:grid-cols-[50px_1fr_100px_180px_80px] gap-2 md:gap-4 items-center">
-        <span>Rank</span>
-        <span>User</span>
-        <span className="hidden md:block text-center">Level</span>
-        <span className="hidden xs:block text-center">Stats</span>
-        <span className="text-right">Pts</span>
-      </div>
-
-      {/* Main List */}
-      <div className="flex-1 overflow-y-auto custom-scrollbar p-1.5 md:p-4 pb-4 md:pb-4 space-y-1 bg-[var(--bg-primary)]">
-        <AnimatePresence mode="wait">
-          {loading ? (
-            <div className="h-64 flex flex-col items-center justify-center gap-3 text-center px-4">
-              <div className="w-8 h-8 border-2 border-[#5865F2]/20 border-t-[#5865F2] rounded-full animate-spin" />
-              <span className="text-xs font-bold text-[var(--text-muted)] animate-pulse">Loading rankings...</span>
-            </div>
-          ) : currentRanking.length === 0 ? (
-            <div className="h-64 flex flex-col items-center justify-center text-center text-[var(--text-muted)] py-12 px-4">
-              <Trophy className="w-12 h-12 mb-4 opacity-10" />
-              <p className="text-lg font-bold">No results found</p>
-              <p className="text-sm opacity-50">Try adjusting your search or filters.</p>
-            </div>
-          ) : (
-            <motion.div 
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="space-y-1"
-            >
-              {currentRanking.map((userStats, index) => {
-                const rank = index + 1;
-                const perf = getPerfLevel(userStats.total);
-                const isCurrentUser = user?.uid === userStats.userId;
-                const periodBreakdown = currentBreakdowns?.get(userStats.userId) || { hours: 0, flashcards: 0, questions: 0 };
-                
-                // Find full user object to get real-time status
-                const fullUser = allUsers.find(u => u.uid === userStats.userId);
-                const effectiveStatus = getEffectiveStatus(fullUser);
-
-                return (
-                  <motion.div
-                    key={userStats.userId}
-                    initial={{ opacity: 0, y: 5 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: (index % 15) * 0.02 }}
-                    className={`group grid grid-cols-[35px_1fr_60px] xs:grid-cols-[40px_1fr_60px_70px] md:grid-cols-[50px_1fr_100px_180px_80px] items-center gap-2 md:gap-4 px-2.5 md:px-4 py-2.5 rounded-xl transition-all duration-200 relative overflow-hidden ${
-                      isCurrentUser 
-                        ? 'bg-[#5865F2]/15 border border-[#5865F2]/40 shadow-sm' 
-                        : 'hover:bg-[var(--bg-modifier-hover)] border border-transparent hover:border-[var(--border-subtle)]'
-                    } ${effectiveStatus === 'offline' ? 'opacity-60' : ''}`}
-                  >
-                    {/* Hover Glow Effect */}
-                    <div className="absolute inset-0 bg-gradient-to-r from-[#5865F2]/0 via-[#5865F2]/5 to-[#5865F2]/0 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none" />
-                    
-                    {/* Position */}
-                    <div className="flex items-center justify-center relative z-10">
-                      <span className={`text-xs md:text-sm font-black ${rank <= 3 ? (rank === 1 ? 'text-[#D97706]' : rank === 2 ? 'text-slate-500' : 'text-[#b45309]') : 'text-[var(--text-muted)]'}`}>
-                         #{rank}
-                      </span>
-                    </div>
-
-                    {/* User Identity */}
-                    <div className="flex items-center gap-2 md:gap-3 min-w-0 relative z-10">
-                      <div className="relative shrink-0">
-                        <img 
-                          src={userStats.photo || `https://ui-avatars.com/api/?name=${userStats.name}&background=random`} 
-                          className="w-6 h-6 md:w-8 md:h-8 rounded-full object-cover border-2 border-[var(--bg-tertiary)]" 
-                          alt="" 
-                        />
-                        <div className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 md:w-3 md:h-3 ${getStatusColor(effectiveStatus)} rounded-full border-2 border-[var(--bg-primary)] shadow-sm`} />
-                      </div>
-                      <div className="min-w-0 flex flex-col">
-                        <p className={`text-[11px] md:text-sm font-bold truncate ${isCurrentUser ? 'text-[var(--header-primary)]' : 'text-[var(--text-normal)] group-hover:text-[var(--header-primary)]'}`}>
-                          {userStats.name}
-                        </p>
-                        {activeTab !== 'daily' && userStats.wins > 0 && (
-                          <div className="hidden md:flex items-center gap-1 text-[8px] font-black text-[#FEE75C] uppercase tracking-tighter">
-                            <Crown className="w-2 h-2" />
-                            {userStats.wins} Daily {userStats.wins === 1 ? 'Win' : 'Wins'}
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="relative shrink-0">
+                            <img
+                              src={
+                                userStats.photo ||
+                                `https://ui-avatars.com/api/?name=${encodeURIComponent(
+                                  userStats.name
+                                )}&background=1f2937&color=fff`
+                              }
+                              className="w-8 h-8 rounded-full object-cover bg-[var(--bg-tertiary)]"
+                              alt=""
+                            />
+                            <span
+                              className={`absolute bottom-0 right-0 w-2.5 h-2.5 ${getStatusColor(
+                                status
+                              )} rounded-full border-2 border-[var(--bg-primary)]`}
+                            />
                           </div>
-                        )}
-                      </div>
-                    </div>
+                          <div className="min-w-0">
+                            <p className="text-[14px] font-medium text-[var(--header-primary)] truncate">
+                              {userStats.name}
+                              {isCurrentUser && (
+                                <span className="ml-2 text-[11px] font-normal text-[var(--accent)]">
+                                  You
+                                </span>
+                              )}
+                            </p>
+                            {scope === 'global' && (
+                              <p className="text-[11px] text-[var(--text-muted)] truncate">
+                                {userStats.roomId}
+                              </p>
+                            )}
+                          </div>
+                        </div>
 
-                    {/* Status/Level */}
-                    <div className="hidden md:flex items-center justify-center relative z-10">
-                      <span className={`text-[9px] px-2 py-0.5 rounded-md font-bold uppercase tracking-wider ${perf.class}`}>
-                        {perf.label}
-                      </span>
-                    </div>
+                        <div className="hidden md:flex items-center justify-end gap-2 text-[12px] font-mono tabular-nums text-[var(--text-muted)]">
+                          <span>{Math.round(b.hours * 10) / 10}h</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{b.flashcards}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{b.questions}</span>
+                        </div>
 
-                    {/* Stats Group */}
-                    <div className="hidden xs:flex items-center justify-center gap-1.5 md:gap-3 relative z-10">
-                      <div className="flex flex-col items-center min-w-[28px] md:min-w-[36px]">
-                        <span className="text-[7px] md:text-[8px] font-black text-blue-500 uppercase leading-none mb-1 text-center font-mono">H</span>
-                        <span className="text-[9px] md:text-[10px] font-bold text-[var(--text-normal)] leading-none">{Math.round(periodBreakdown.hours * 10) / 10}</span>
+                        <p
+                          className={`text-right font-mono tabular-nums text-[15px] font-semibold pr-1 ${
+                            isCurrentUser || rank === 1
+                              ? 'text-[var(--accent)]'
+                              : 'text-[var(--header-primary)]'
+                          }`}
+                        >
+                          {userStats.total}
+                        </p>
                       </div>
-                      <div className="w-[1px] h-3 md:h-4 bg-[var(--border-subtle)]" />
-                      <div className="flex flex-col items-center min-w-[28px] md:min-w-[36px]">
-                        <span className="text-[7px] md:text-[8px] font-black text-red-500 uppercase leading-none mb-1 text-center font-mono">C</span>
-                        <span className="text-[9px] md:text-[10px] font-bold text-[var(--text-normal)] leading-none">{periodBreakdown.flashcards}</span>
-                      </div>
-                      <div className="hidden xs:flex w-[1px] h-3 md:h-4 bg-[var(--border-subtle)]" />
-                      <div className="hidden xs:flex flex-col items-center min-w-[28px] md:min-w-[36px]">
-                        <span className="text-[7px] md:text-[8px] font-black text-emerald-500 uppercase leading-none mb-1 text-center font-mono">Q</span>
-                        <span className="text-[9px] md:text-[10px] font-bold text-[var(--text-normal)] leading-none">{periodBreakdown.questions}</span>
-                      </div>
-                    </div>
-
-                    {/* Points */}
-                    <div className="text-right shrink-0 relative z-10">
-                      <p className={`text-sm md:text-base font-black tracking-tighter ${isCurrentUser ? 'text-[#5865F2]' : 'text-[var(--header-primary)]'}`}>
-                        {userStats.total}
-                      </p>
-                    </div>
-                  </motion.div>
-                );
-              })}
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-
-      {/* Footer System Tray */}
-      <div className="py-1.5 px-3 md:p-4 md:px-8 bg-[var(--bg-tertiary)] border-t border-[var(--border-subtle)] flex items-center justify-between z-10">
-        <div className="flex items-center gap-2 md:gap-6 text-[var(--text-muted)]">
-          <div className="flex items-center gap-1 md:gap-2">
-            <Activity className="w-3 h-3 md:w-4 md:h-4 text-[#23A559]" />
-            <span className="text-[8px] md:text-[10px] font-bold uppercase tracking-wider">Live Active</span>
+                    );
+                  })}
+                </motion.div>
+              </AnimatePresence>
+            )}
           </div>
-          <div className="hidden md:flex items-center gap-2 border-l border-[var(--border-subtle)] pl-6">
-            <span className="text-[10px] font-bold uppercase tracking-wider">Users tracked: {allStats.length}</span>
-          </div>
-        </div>
-        
-        <div className="flex items-center gap-1 md:gap-2 text-[var(--text-muted)]">
-          <TrendingUp className="w-3 h-3 md:w-4 md:h-4" />
-          <span className="text-[8px] md:text-[10px] font-bold uppercase tracking-wider italic">DeepMind</span>
         </div>
       </div>
     </div>
   );
 }
-

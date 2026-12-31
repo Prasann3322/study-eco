@@ -10,6 +10,21 @@ const adminApp = getApps().length === 0
   : getApp();
 
 router.post("/delete-user", async (req, res) => {
+  const requester = res.locals.firebaseUser;
+
+const superAdminEmail = process.env.SUPER_ADMIN_EMAIL
+  ?.trim()
+  .toLowerCase();
+
+if (
+  !superAdminEmail ||
+  requester?.email_verified !== true ||
+  requester.email?.toLowerCase() !== superAdminEmail
+) {
+  return res.status(403).json({
+    error: "You do not have permission to delete accounts."
+  });
+}
   const { uid } = req.body;
   if (!uid) {
     return res.status(400).json({ error: "Missing uid parameter." });

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { db, auth, handleFirebaseError, OperationType } from '../../lib/firebase';
 import { 
   collection, 
@@ -11,7 +11,8 @@ import {
 import { uploadToImgBB } from '../../lib/upload-service';
 import { Channel, Message, UserProfile } from '../../types';
 import ChatMessage from './ChatMessage';
-import { Hash, PlusCircle, Send, Image as ImageIcon, Video, X, Sparkles, ShieldAlert } from 'lucide-react';
+import EmojiPicker from './EmojiPicker';
+import { Hash, PlusCircle, Send, Image as ImageIcon, Video, X, Sparkles, ShieldAlert, Loader2, Smile } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { filterContent } from '../../lib/profanity-filter';
 import { useNavigate } from 'react-router-dom';
@@ -19,15 +20,32 @@ import { useNotificationContext } from '../../context/NotificationContext';
 import { soundService, SOUNDS } from '../../lib/audio';
 import { useAuth } from '../../context/AuthContext';
 import { triggerPushNotification } from '../../lib/push-trigger';
+import { getApiUrl, fetchWithTimeout, safeReadJson } from '../../lib/api';
 
 interface ChatAreaProps {
   channel: Channel | null;
   messages: Message[];
+  hasMore?: boolean;
+  isLoadingOlder?: boolean;
+  isInitialLoading?: boolean;
+  onLoadOlder?: () => Promise<void> | void;
   isGeminiOpen: boolean;
   onToggleGemini: () => void;
 }
 
-export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemini }: ChatAreaProps) {
+const NEAR_BOTTOM_THRESHOLD_PX = 150;
+const LOAD_OLDER_THRESHOLD_PX = 350;
+
+export default function ChatArea({
+  channel,
+  messages,
+  hasMore = false,
+  isLoadingOlder = false,
+  isInitialLoading = false,
+  onLoadOlder,
+  isGeminiOpen,
+  onToggleGemini,
+}: ChatAreaProps) {
   const navigate = useNavigate();
   const { markAsRead } = useNotificationContext();
   const { user: authUser, impersonatedUser, roomId } = useAuth();
@@ -44,14 +62,50 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [isBotTyping, setIsBotTyping] = useState(false);
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [safeDirectMessaging, setSafeDirectMessaging] = useState(true);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const topSentinelRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const messageInputRef = useRef<HTMLInputElement>(null);
+  const emojiButtonRef = useRef<HTMLButtonElement>(null);
+
+  const prevChannelIdRef = useRef<string | null>(null);
+  const didInitialScrollRef = useRef(false);
+  const wasNearBottomRef = useRef(true);
+  const justSentRef = useRef(false);
+  const pendingPrependRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | null>(null);
+  const prevFirstMsgIdRef = useRef<string | null>(null);
+  const prevLastMsgIdRef = useRef<string | null>(null);
+
+  const isLoadingOlderRef = useRef(isLoadingOlder);
+  isLoadingOlderRef.current = isLoadingOlder;
+  const hasMoreRef = useRef(hasMore);
+  hasMoreRef.current = hasMore;
+
+  const lastMessage = messages.length > 0 ? messages[messages.length - 1] : null;
+  const lastMessageId = lastMessage?.id;
+  const lastMessageCreatedAt =
+    lastMessage?.createdAt && typeof (lastMessage.createdAt as any).toMillis === 'function'
+      ? (lastMessage.createdAt as any).toMillis()
+      : undefined;
 
   useEffect(() => {
-    if (channel) {
-      markAsRead(channel.id);
-    }
-  }, [channel?.id]);
+    if (!channel || !user) return;
+    markAsRead(channel.id, lastMessageId, lastMessageCreatedAt);
+  }, [channel?.id, lastMessageId, lastMessageCreatedAt, user?.uid, markAsRead]);
+
+  useEffect(() => {
+    if (!channel || !user) return;
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        markAsRead(channel.id, lastMessageId, lastMessageCreatedAt);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [channel?.id, lastMessageId, lastMessageCreatedAt, user?.uid, markAsRead]);
 
   useEffect(() => {
     if (!channel || !roomId) return;
@@ -68,15 +122,136 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
     return () => unsubscribe();
   }, [channel?.id, roomId]);
 
-  useEffect(() => {
-    if (messages.length > 0) {
-      setTimeout(scrollToBottom, 100);
+  const triggerLoadOlder = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (
+      !el ||
+      !onLoadOlder ||
+      !didInitialScrollRef.current ||
+      !hasMoreRef.current ||
+      isLoadingOlderRef.current
+    ) {
+      return;
     }
-  }, [messages.length]);
 
+    pendingPrependRef.current = {
+      prevScrollHeight: el.scrollHeight,
+      prevScrollTop: el.scrollTop,
+    };
+
+    Promise.resolve(onLoadOlder()).catch(() => {
+      pendingPrependRef.current = null;
+    });
+  }, [onLoadOlder]);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    wasNearBottomRef.current = distanceFromBottom < NEAR_BOTTOM_THRESHOLD_PX;
+
+    if (
+      didInitialScrollRef.current &&
+      el.scrollTop < LOAD_OLDER_THRESHOLD_PX &&
+      hasMoreRef.current &&
+      !isLoadingOlderRef.current
+    ) {
+      triggerLoadOlder();
+    }
+  }, [triggerLoadOlder]);
+
+  // Clear pending prepend snapshot if fetch finished without changing the first message
   useEffect(() => {
-    if (isBotTyping) {
-      setTimeout(scrollToBottom, 50);
+    if (!isLoadingOlder && pendingPrependRef.current) {
+      pendingPrependRef.current = null;
+    }
+  }, [isLoadingOlder]);
+
+  // Instant bottom-anchor on initial load / channel switch, exact scroll lock on prepend,
+  // and smart auto-scroll for new incoming or user-sent messages.
+  useLayoutEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el || !channel) return;
+
+    if (prevChannelIdRef.current !== channel.id) {
+      prevChannelIdRef.current = channel.id;
+      didInitialScrollRef.current = false;
+      wasNearBottomRef.current = true;
+      justSentRef.current = false;
+      pendingPrependRef.current = null;
+      prevFirstMsgIdRef.current = null;
+      prevLastMsgIdRef.current = null;
+    }
+
+    if (isInitialLoading || messages.length === 0) {
+      return;
+    }
+
+    const firstId = messages[0]?.id ?? null;
+    const lastId = messages[messages.length - 1]?.id ?? null;
+
+    // 1. First paint for this channel: snap instantly to the newest message (no smooth scroll)
+    if (!didInitialScrollRef.current) {
+      el.scrollTop = el.scrollHeight;
+      didInitialScrollRef.current = true;
+      wasNearBottomRef.current = true;
+      prevFirstMsgIdRef.current = firstId;
+      prevLastMsgIdRef.current = lastId;
+      pendingPrependRef.current = null;
+      return;
+    }
+
+    // 2. Older messages were prepended: preserve exact viewport offset (zero jump)
+    if (pendingPrependRef.current && firstId !== prevFirstMsgIdRef.current) {
+      const { prevScrollHeight, prevScrollTop } = pendingPrependRef.current;
+      el.scrollTop = el.scrollHeight - prevScrollHeight + prevScrollTop;
+      pendingPrependRef.current = null;
+      prevFirstMsgIdRef.current = firstId;
+      prevLastMsgIdRef.current = lastId;
+      return;
+    }
+
+    // 3. New message arrived at the bottom: auto-scroll only if user sent it or is near bottom
+    if (lastId !== prevLastMsgIdRef.current) {
+      if (justSentRef.current || wasNearBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+        wasNearBottomRef.current = true;
+      }
+      justSentRef.current = false;
+      prevLastMsgIdRef.current = lastId;
+    }
+
+    prevFirstMsgIdRef.current = firstId;
+  }, [messages, channel?.id, isInitialLoading]);
+
+  // Pre-fetch older messages seamlessly when nearing the top via IntersectionObserver
+  useEffect(() => {
+    const root = scrollContainerRef.current;
+    const sentinel = topSentinelRef.current;
+    if (!root || !sentinel || !hasMore || isInitialLoading || !onLoadOlder) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          triggerLoadOlder();
+        }
+      },
+      {
+        root,
+        rootMargin: `${LOAD_OLDER_THRESHOLD_PX}px 0px 0px 0px`,
+        threshold: 0,
+      }
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [channel?.id, hasMore, isInitialLoading, onLoadOlder, triggerLoadOlder, messages.length]);
+
+  useLayoutEffect(() => {
+    const el = scrollContainerRef.current;
+    if (isBotTyping && el && didInitialScrollRef.current && wasNearBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
     }
   }, [isBotTyping]);
 
@@ -90,9 +265,34 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
   };
 
   useEffect(() => {
+    if (!roomId) {
+      setSafeDirectMessaging(true);
+      return;
+    }
+
+    const safetyDocRef = doc(db, 'rooms', roomId, 'config', 'safety');
+    const unsubscribe = onSnapshot(
+      safetyDocRef,
+      (snapshot) => {
+        if (snapshot.exists() && typeof snapshot.data()?.safeDirectMessaging === 'boolean') {
+          setSafeDirectMessaging(snapshot.data().safeDirectMessaging);
+        } else {
+          // Safe Direct Messaging defaults to ON unless room admin disables it
+          setSafeDirectMessaging(true);
+        }
+      },
+      (err) => {
+        console.warn('[ChatArea] Error listening to room safety config:', err);
+        setSafeDirectMessaging(true);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [roomId]);
+
+  useEffect(() => {
     if (!user) return;
     
-    // Use onSnapshot for real-time profile data (e.g. profanity filter toggle)
     const unsubscribe = onSnapshot(doc(db, 'users', user.uid), (snapshot) => {
       if (snapshot.exists()) {
         setUserProfile(snapshot.data() as UserProfile);
@@ -104,10 +304,6 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
     return () => unsubscribe();
   }, [user?.uid]);
 
-  const scrollToBottom = () => {
-    scrollRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
-
   const handleSendMessage = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (isImpersonating) return;
@@ -117,9 +313,8 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
 
     let textPayload = inputText;
 
-    // Apply profanity filter if enabled
-    if (userProfile?.profanityFilterEnabled) {
-      console.log("Profanity filter active, filtering message...");
+    // Apply room-wide Safe Direct Messaging filter (enabled by default; room admin controls it)
+    if (safeDirectMessaging) {
       const { content } = filterContent(textPayload);
       textPayload = content;
     }
@@ -132,6 +327,8 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
     
     setInputText('');
     setReplyingTo(null);
+    setShowEmojiPicker(false);
+    justSentRef.current = true;
     soundService.play(SOUNDS.CLICK);
 
     const path = `rooms/${roomId}/channels/${channel.id}/messages`;
@@ -169,28 +366,42 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
 
         // Trigger client-initiated push notifications via FCM
         triggerPushNotification(roomId || 'global', {
-          title: `${senderName} in #${channel.name}`,
-          body: textPayload.trim() ? `[Image] ${textPayload}` : '[Sent an image]',
-          url: `/channel/${channel.id}`
-        });
+  type: 'message',
+  channelId: channel.id,
+  messageId: docRef.id
+});
 
         if (isAIHeroTrigger) {
           setIsBotTyping(true);
-          fetch('/api/messages/solution-hero', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json'
+          const heroUrl = getApiUrl('/api/messages/solution-hero');
+          fetchWithTimeout(
+            heroUrl,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify({
+                roomId: roomId,
+                channelId: channel.id,
+                text: textPayload,
+                imageUrl: downloadURL,
+                replyTo: replyPayload
+              })
             },
-            body: JSON.stringify({
-              roomId: roomId,
-              channelId: channel.id,
-              text: textPayload,
-              imageUrl: downloadURL,
-              replyTo: replyPayload
+            45000
+          )
+            .then(async (res) => {
+              if (!res.ok) {
+                const errData = await safeReadJson<{ error?: string }>(res);
+                throw new Error(errData?.error || `Solution Hero request failed (${res.status}).`);
+              }
             })
-          }).catch(apiErr => {
-            console.error("Failed to trigger solution hero companion response (multimodal):", apiErr);
-          });
+            .catch(apiErr => {
+              console.error(`[ChatArea] Solution Hero (multimodal) failed at ${heroUrl}:`, apiErr);
+              setIsBotTyping(false);
+              setError(`Solution Hero: ${apiErr.message || 'Could not generate a response right now.'}`);
+            });
         }
       } else {
         const docRef = await addDoc(collection(db, path), {
@@ -205,27 +416,41 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
 
         // Trigger client-initiated push notifications via FCM
         triggerPushNotification(roomId || 'global', {
-          title: `${senderName} in #${channel.name}`,
-          body: textPayload,
-          url: `/channel/${channel.id}`
-        });
+  type: 'message',
+  channelId: channel.id,
+  messageId: docRef.id
+});
 
         if (isAIHeroTrigger) {
           setIsBotTyping(true);
-          fetch('/api/messages/solution-hero', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json'
+          const heroUrl = getApiUrl('/api/messages/solution-hero');
+          fetchWithTimeout(
+            heroUrl,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify({
+                roomId: roomId,
+                channelId: channel.id,
+                text: textPayload,
+                replyTo: replyPayload
+              })
             },
-            body: JSON.stringify({
-              roomId: roomId,
-              channelId: channel.id,
-              text: textPayload,
-              replyTo: replyPayload
+            45000
+          )
+            .then(async (res) => {
+              if (!res.ok) {
+                const errData = await safeReadJson<{ error?: string }>(res);
+                throw new Error(errData?.error || `Solution Hero request failed (${res.status}).`);
+              }
             })
-          }).catch(apiErr => {
-            console.error("Failed to trigger solution hero companion response (text-only):", apiErr);
-          });
+            .catch(apiErr => {
+              console.error(`[ChatArea] Solution Hero (text-only) failed at ${heroUrl}:`, apiErr);
+              setIsBotTyping(false);
+              setError(`Solution Hero: ${apiErr.message || 'Could not generate a response right now.'}`);
+            });
         }
       }
     } catch (err: any) {
@@ -290,48 +515,74 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
 
   return (
     <div className="flex-1 flex flex-col bg-[var(--bg-primary)] relative min-w-0 h-full min-h-0 overflow-hidden">
-      {/* Header */}
-      <header className="hidden md:flex h-12 px-4 items-center border-b border-[var(--border-subtle)] justify-between shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-[#80848E] font-light text-2xl">#</span>
-          <h3 className="font-bold text-[var(--header-primary)] truncate">{channel.name}</h3>
+      {/* Clean Header */}
+      <header className="hidden md:flex h-14 px-6 items-center border-b border-[var(--border-subtle)] justify-between shrink-0 bg-[var(--bg-primary)]">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="text-[var(--text-muted)]/60 text-lg">#</span>
+          <h3 className="font-semibold text-[15px] text-[var(--header-primary)] truncate">{channel.name}</h3>
           {roomId && (
-            <span className="text-[9.5px] font-black font-mono text-[#5865F2] uppercase bg-[#5865F2]/10 border border-[#5865F2]/20 px-1.5 py-0.5 rounded leading-none">
-              Room: {roomId}
-            </span>
+            <>
+              <span className="text-[var(--text-muted)]/40" aria-hidden="true">·</span>
+              <span className="text-[12px] font-mono text-[var(--text-muted)] truncate">
+                {roomId}
+              </span>
+            </>
           )}
           {channel.description && !isGeminiOpen && (
             <>
-              <div className="hidden lg:block h-4 w-[1px] bg-[var(--border-subtle)] mx-2 shrink-0" />
-              <p className="hidden lg:block text-sm text-[var(--text-muted)] truncate max-w-md">{channel.description}</p>
+              <span className="hidden lg:inline text-[var(--text-muted)]/40" aria-hidden="true">·</span>
+              <p className="hidden lg:block text-[13px] text-[var(--text-muted)] truncate max-w-md">{channel.description}</p>
             </>
           )}
         </div>
-        <div className="flex items-center gap-4 text-[var(--text-muted)]">
-          <div className="bg-[var(--bg-tertiary)] rounded px-2 py-0.5 text-xs flex items-center w-36 focus-within:w-64 transition-all duration-300">
-            <input type="text" placeholder="Search" className="bg-transparent outline-none w-full py-1 text-[var(--text-normal)] placeholder-[var(--text-muted)]" />
-            <svg className="w-4 h-4 text-[var(--text-muted)]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-          </div>
+        <div className="flex items-center gap-3 text-[var(--text-muted)]">
           <button 
             onClick={onToggleGemini}
-            className="hover:text-[var(--header-primary)] transition-colors cursor-pointer text-[#5865F2] hover:bg-[#5865F2]/10 p-1 rounded transition-all"
-            title="Gemini Assistant"
+            className="h-9 px-3.5 rounded-full bg-[var(--header-primary)]/[0.06] hover:bg-[var(--header-primary)]/[0.1] text-[var(--header-primary)] text-[12px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            title="Assistant"
           >
-            <Sparkles className="w-6 h-6 outline-none" />
+            <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
+            <span>Assistant</span>
           </button>
         </div>
       </header>
 
       {/* Messages Area */}
-      <div className="flex-1 overflow-y-auto custom-scrollbar overscroll-contain">
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
+        className="flex-1 overflow-y-auto custom-scrollbar overscroll-contain"
+      >
         <div className="flex flex-col justify-end min-h-full py-4 px-2 md:px-4">
-          <div className="mb-8">
-            <h1 className="text-2xl md:text-3xl font-extrabold text-[var(--header-primary)] mb-2">Welcome to #{channel.name}!</h1>
-            <p className="text-[var(--text-muted)] text-sm md:text-base">This is the start of the #{channel.name} channel.</p>
-            <div className="h-[1px] bg-[var(--border-subtle)] w-full mt-6" />
-          </div>
+          {/* Upward pagination sentinel & compact loading indicator */}
+          <div ref={topSentinelRef} className="h-px w-full pointer-events-none" aria-hidden="true" />
+          {isLoadingOlder && (
+            <div className="flex items-center justify-center py-2.5 mb-2">
+              <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-muted)]">
+                <Loader2 className="w-3 h-3 text-[var(--accent)] animate-spin" />
+                <span>Loading older messages...</span>
+              </div>
+            </div>
+          )}
 
-          <div className="space-y-2 md:space-y-4 pb-4">
+          {!hasMore && !isInitialLoading && (
+            <div className="mb-8 px-2">
+              <h1 className="text-[24px] md:text-[28px] font-semibold tracking-tight text-[var(--header-primary)] mb-1">
+                #{channel.name}
+              </h1>
+              <p className="text-[var(--text-muted)] text-[14px]">
+                {channel.description || `This is the start of the #${channel.name} channel.`}
+              </p>
+              <div className="h-[1px] bg-[var(--border-subtle)] w-full mt-6" />
+            </div>
+          )}
+
+          {isInitialLoading && messages.length === 0 ? (
+            <div className="flex-1 flex items-center justify-center py-12">
+              <Loader2 className="w-5 h-5 text-[var(--accent)] animate-spin" />
+            </div>
+          ) : (
+          <div className="space-y-1.5 md:space-y-3 pb-4">
             {messages.map((message, index) => (
               <ChatMessage 
                 key={message.id} 
@@ -339,7 +590,7 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
                 channelId={channel.id}
                 isFirst={index === 0 || messages[index-1].senderId !== message.senderId || !!message.replyTo}
                 onReply={() => setReplyingTo(message)}
-                isProfanityFilterEnabled={userProfile?.profanityFilterEnabled || false}
+                isProfanityFilterEnabled={safeDirectMessaging}
                 onJump={handleJumpToMessage}
                 isHighlighted={highlightedMessageId === message.id}
               />
@@ -347,26 +598,19 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
             
             {isBotTyping && (
               <motion.div 
-                initial={{ opacity: 0, y: 10 }}
+                initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: 10 }}
-                className="flex items-center gap-3 pl-10 md:pl-12 py-2"
+                exit={{ opacity: 0, y: 6 }}
+                className="flex items-center gap-2 pl-12 py-2 text-[12px] text-[var(--text-muted)]"
               >
-                <div className="flex gap-2 items-center bg-[#5865F2]/10 border border-[#5865F2]/20 rounded-full px-4 py-1.5 shadow-sm text-xs text-[var(--text-normal)] select-none">
-                  <span className="animate-bounce">🦸‍♂️</span>
-                  <span className="font-semibold text-[#5865F2]">Solution Hero</span> 
-                  <span className="text-[var(--text-muted)]">is thinking</span>
-                  <div className="flex gap-1 items-center ml-1">
-                    <span className="w-1.5 h-1.5 bg-[#5865F2] rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
-                    <span className="w-1.5 h-1.5 bg-[#5865F2] rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
-                    <span className="w-1.5 h-1.5 bg-[#5865F2] rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
-                  </div>
-                </div>
+                <Loader2 className="w-3.5 h-3.5 text-[var(--accent)] animate-spin" />
+                <span>Solution Hero is thinking…</span>
               </motion.div>
             )}
 
             <div ref={scrollRef} />
           </div>
+          )}
         </div>
       </div>
 
@@ -430,14 +674,39 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
             </motion.div>
           )}
         </AnimatePresence>
-        <div className={`bg-[var(--chat-input-bg)] ${(replyingTo || stagedImagePreview) ? 'rounded-b-lg' : 'rounded-lg'} flex items-center px-3 md:px-4 py-2 md:py-2.5 group focus-within:shadow-[0_4px_20px_rgba(0,0,0,0.2)] transition-all ${isImpersonating ? 'opacity-50 cursor-not-allowed' : ''}`}>
+        <div className={`relative bg-[var(--chat-input-bg)] border border-[var(--border-subtle)] focus-within:border-[var(--accent)] ${(replyingTo || stagedImagePreview) ? 'rounded-b-2xl' : 'rounded-full'} flex items-center px-3 md:px-4 py-2 transition-colors ${isImpersonating ? 'opacity-50 cursor-not-allowed' : ''}`}>
+          <AnimatePresence>
+            {showEmojiPicker && !isImpersonating && (
+              <EmojiPicker
+                triggerRef={emojiButtonRef}
+                onClose={() => setShowEmojiPicker(false)}
+                onSelect={(emoji) => {
+                  const input = messageInputRef.current;
+                  if (input) {
+                    const start = input.selectionStart ?? inputText.length;
+                    const end = input.selectionEnd ?? inputText.length;
+                    const nextText = inputText.slice(0, start) + emoji + inputText.slice(end);
+                    setInputText(nextText);
+                    const nextCursor = start + emoji.length;
+                    requestAnimationFrame(() => {
+                      input.focus();
+                      input.setSelectionRange(nextCursor, nextCursor);
+                    });
+                  } else {
+                    setInputText((prev) => prev + emoji);
+                  }
+                }}
+              />
+            )}
+          </AnimatePresence>
+
           <button 
             onClick={() => !isImpersonating && fileInputRef.current?.click()}
-            className="w-8 h-8 md:w-6 md:h-6 bg-[var(--text-muted)] rounded-full flex items-center justify-center text-[var(--bg-primary)] mr-2 md:mr-4 hover:bg-[var(--header-primary)] cursor-pointer disabled:opacity-50 transition-colors shrink-0"
+            className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-muted)] mr-1.5 hover:text-[var(--header-primary)] hover:bg-[var(--header-primary)]/[0.06] cursor-pointer disabled:opacity-50 transition-colors shrink-0"
             disabled={uploading || isImpersonating}
-            title="Upload"
+            title="Upload image"
           >
-            <PlusCircle className="w-6 h-6 md:w-5 md:h-5" />
+            <PlusCircle className="w-5 h-5" />
           </button>
           
           <input 
@@ -449,26 +718,52 @@ export default function ChatArea({ channel, messages, isGeminiOpen, onToggleGemi
             disabled={isImpersonating}
           />
 
-          <form onSubmit={handleSendMessage} className="flex-1 flex items-center">
+          <form onSubmit={handleSendMessage} className="flex-1 flex items-center min-w-0">
             <input 
+              ref={messageInputRef}
               type="text" 
               value={isImpersonating ? "Messaging disabled in view-only mode" : inputText}
               onChange={(e) => setInputText(e.target.value)}
-              placeholder={isImpersonating ? "View-only restricted mode" : stagedFile ? "Add an image caption..." : `Message #${channel.name}`}
+              placeholder={isImpersonating ? "View-only restricted mode" : stagedFile ? "Add a caption..." : `Message #${channel.name}`}
               disabled={isImpersonating}
-              className="w-full bg-transparent text-[var(--text-normal)] outline-none placeholder-[var(--text-muted)] py-1 md:py-1 text-sm md:text-sm italic"
+              className="w-full min-w-0 bg-transparent text-[var(--header-primary)] outline-none placeholder:text-[var(--text-muted)]/60 py-1 text-[14px]"
             />
+            {!isImpersonating && (
+              <button
+                ref={emojiButtonRef}
+                type="button"
+                onClick={() => {
+                  soundService.play(SOUNDS.CLICK);
+                  setShowEmojiPicker((prev) => !prev);
+                }}
+                disabled={uploading}
+                title="Insert emoji"
+                aria-label="Insert emoji"
+                aria-expanded={showEmojiPicker}
+                className={`ml-1 flex items-center justify-center rounded-full p-1.5 transition-colors cursor-pointer shrink-0 disabled:opacity-30 ${
+                  showEmojiPicker
+                    ? 'text-[var(--accent)] bg-[var(--accent-soft)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--header-primary)] hover:bg-[var(--header-primary)]/[0.06]'
+                }`}
+              >
+                <Smile className="w-5 h-5" />
+              </button>
+            )}
             <button 
               type="submit" 
               disabled={(!inputText.trim() && !stagedFile) || uploading || isImpersonating}
-              className={`ml-2 md:ml-4 flex items-center justify-center transition-all ${(inputText.trim() || stagedFile) ? 'text-[#5865F2]' : 'text-[var(--text-muted)]'} hover:text-[var(--header-primary)] disabled:opacity-30 p-1 md:p-0`}
+              className={`ml-1.5 w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:opacity-30 ${
+                (inputText.trim() || stagedFile)
+                  ? 'bg-[var(--accent)] text-[var(--accent-text-on)] hover:bg-[var(--accent-hover)]'
+                  : 'text-[var(--text-muted)]'
+              }`}
             >
               {isImpersonating ? (
-                <ShieldAlert className="w-5 h-5 text-[#ED4245]" />
+                <ShieldAlert className="w-4 h-4 text-rose-500" />
               ) : uploading ? (
-                <div className="w-5 h-5 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
-                <Send className="w-5 h-5" />
+                <Send className="w-4 h-4" />
               )}
             </button>
           </form>

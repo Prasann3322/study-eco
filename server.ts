@@ -1,6 +1,8 @@
 import * as dotenv from "dotenv";
 dotenv.config();
 
+import { aiRateLimiter } from "./server/middleware/rateLimit";
+import { requireAuth } from "./server/middleware/auth";
 import express from "express";
 import path from "path";
 import geminiRouter from "./server/api/gemini";
@@ -10,14 +12,39 @@ import { startNotificationBackgroundTriggers } from "./server/services/notificat
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
 
   app.use(express.json());
 
+  // Allow Capacitor native WebView origins to call hosted /api/* endpoints
+  const allowedOrigins = new Set([
+    "https://localhost",
+    "http://localhost",
+    "capacitor://localhost",
+    "ionic://localhost",
+  ]);
+  if (process.env.APP_URL && process.env.APP_URL.startsWith("http")) {
+    allowedOrigins.add(process.env.APP_URL.replace(/\/+$/, ""));
+  }
+
+  app.use("/api", (req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && allowedOrigins.has(origin)) {
+      res.header("Access-Control-Allow-Origin", origin);
+      res.header("Vary", "Origin");
+      res.header("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+      res.header("Access-Control-Allow-Headers", "Content-Type,Authorization");
+    }
+    if (req.method === "OPTIONS") {
+      return res.sendStatus(204);
+    }
+    next();
+  });
+
   // API Routes
-  app.use("/api/gemini", geminiRouter);
-  app.use("/api/messages", messagesRouter);
-  app.use("/api/admin", adminRouter);
+  app.use("/api/gemini", requireAuth, aiRateLimiter, geminiRouter);
+  app.use("/api/messages", requireAuth, messagesRouter);
+  app.use("/api/admin", requireAuth, adminRouter);
 
   // Start background notification triggers for message and announcements collections
   startNotificationBackgroundTriggers();
