@@ -10,7 +10,7 @@ export const ArcheryTarget = ({ className, size = 24 }: { className?: string, si
     strokeWidth="1.5" 
     strokeLinecap="round" 
     strokeLinejoin="round" 
-    className={className}
+    className={`pointer-events-none ${className || ''}`}
   >
     {/* Main concentric rings - High contrast */}
     <circle cx="12" cy="12" r="10" strokeWidth="2" />

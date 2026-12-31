@@ -78,23 +78,23 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
     : '';
 
   const getEffectiveStatus = (profile: UserProfile | null) => {
-    if (!profile) return 'offline';
-    if (profile.status === 'offline') return 'offline';
-    if (!profile.lastSeen) return 'offline';
+    if (!profile) return 'busy';
+    if (profile.status === 'offline' || profile.status === 'busy') return 'busy';
+    if (!profile.lastSeen) return 'busy';
 
     const lastSeenDate = (profile.lastSeen as any)?.toDate?.() || new Date(profile.lastSeen as any);
     const diff = (new Date().getTime() - lastSeenDate.getTime()) / 1000;
     
-    if (diff > 60) return 'offline';
+    if (diff > 120) return 'busy';
     return profile.status || 'online';
   };
 
   const getStatusColor = (status: string) => {
     switch (status) {
-      case 'online': return 'bg-[#23A559]';
-      case 'busy': return 'bg-[#F23F43]';
-      case 'idle': return 'bg-[#F0B232]';
-      default: return 'bg-[#949BA4]';
+      case 'online': return 'bg-[var(--accent)]';
+      case 'busy': return 'bg-rose-500';
+      case 'idle': return 'bg-amber-400';
+      default: return 'bg-[var(--text-muted)]';
     }
   };
 
@@ -147,7 +147,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
   return (
     <div 
       id={`msg-${message.id}`}
-      className={`group flex flex-col ${isMe ? 'items-end' : 'items-start'} px-3 md:px-4 py-1 transition-colors relative ${isFirst ? 'mt-3' : 'mt-0.5'} ${isHighlighted ? 'bg-[#5865f2]/10 ring-2 ring-[#5865f2]/30 ring-inset rounded-lg px-2' : ''}`}
+      className={`group flex flex-col ${isMe ? 'items-end' : 'items-start'} px-3 md:px-4 py-1 transition-colors relative ${isFirst ? 'mt-3' : 'mt-0.5'} ${isHighlighted ? 'bg-[var(--accent)]/10 ring-2 ring-[var(--accent)]/30 ring-inset rounded-lg px-2' : ''}`}
     >
       {/* Reply Context (WhatsApp style: above the bubble) */}
       {message.replyTo && (
@@ -156,7 +156,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
           onClick={() => onJump?.(message.replyTo!.id)}
         >
           <Reply className="w-3 h-3 text-[var(--text-muted)]" />
-          <div className={`text-[10px] md:text-[11px] bg-[var(--bg-tertiary)] text-[var(--text-normal)]/80 px-2 py-1 rounded-md border-l-2 border-[#5865F2] truncate`}>
+          <div className={`text-[10px] md:text-[11px] bg-[var(--bg-tertiary)] text-[var(--text-normal)]/80 px-2 py-1 rounded-md border-l-2 border-[var(--accent)] truncate`}>
             <span className="font-bold mr-1">@{message.replyTo.senderName}</span>
             <span className="italic">{displayReplyContent}</span>
           </div>
@@ -186,19 +186,15 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
         <div className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}>
           {/* Sender Name (only for others and only on first message) */}
           {!isMe && isFirst && (
-            <div className="flex items-center gap-2 mb-1 ml-1">
-              <span className="text-xs font-bold text-[var(--text-muted)]">
+            <div className="flex items-center gap-2 mb-1 ml-1 text-[12px]">
+              <span className="font-medium text-[var(--text-muted)]">
                 {senderProfile?.displayName || message.senderName}
               </span>
               {message.isAdminMessage && (
-                <span className="px-1.5 py-0.5 bg-[#5865F2] text-white text-[8px] font-black uppercase tracking-widest rounded-md shadow-sm border border-[#5865F2]/20">
-                  Admin
-                </span>
+                <span className="text-[11px] font-medium text-[var(--accent)]">· Admin</span>
               )}
               {message.isBot && (
-                <span className="px-1.5 py-0.5 bg-[#5865F2] text-white text-[8px] font-black uppercase tracking-widest rounded-md shadow-sm border border-[#5865F2]/20 font-bold flex items-center gap-0.5 animate-pulse">
-                  🤖 AI HERO
-                </span>
+                <span className="text-[11px] font-medium text-[var(--accent)]">· Assistant</span>
               )}
             </div>
           )}
@@ -209,21 +205,14 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
               e.stopPropagation();
               setIsActionBarOpen(prev => !prev);
             }}
-            className={`relative p-2.5 md:p-3 shadow-sm transition-all group-hover:shadow-md cursor-pointer ${
+            className={`relative px-3.5 py-2.5 transition-colors cursor-pointer ${
               isMe 
-                ? 'bg-[#5865F2] text-white rounded-xl md:rounded-2xl rounded-tr-none hover:bg-[#4752C4]' 
-                : message.isBot
-                  ? 'bg-[#5865F2]/10 text-[var(--chat-bubble-text)] rounded-xl md:rounded-2xl rounded-tl-none border border-[#5865F2]/30 shadow-[0_2px_10px_rgba(88,101,242,0.15)] ring-1 ring-[#5865F2]/5'
-                  : message.isAdminMessage
-                    ? 'bg-[#5865F2]/15 text-[var(--chat-bubble-text)] rounded-xl md:rounded-2xl rounded-tl-none border-2 border-[#5865F2]/40 ring-1 ring-[#5865F2]/10 shadow-[0_0_15px_-5px_rgba(88,101,242,0.4)]'
-                    : 'bg-[var(--chat-bubble-bg)] text-[var(--chat-bubble-text)] rounded-xl md:rounded-2xl rounded-tl-none hover:bg-[var(--chat-bubble-bg-hover)]'
+                ? 'bg-[var(--chat-bubble-me-bg)] text-[var(--chat-bubble-me-text)] border border-[var(--chat-bubble-me-border)] rounded-2xl rounded-tr-sm hover:bg-[var(--chat-bubble-me-bg-hover)]' 
+                : message.isBot || message.isAdminMessage
+                  ? 'bg-[var(--accent-soft)] text-[var(--chat-bubble-text)] rounded-2xl rounded-tl-sm border border-[var(--border-subtle)]'
+                  : 'bg-[var(--chat-bubble-bg)] text-[var(--chat-bubble-text)] rounded-2xl rounded-tl-sm hover:bg-[var(--chat-bubble-bg-hover)]'
             }`}
           >
-            {message.isAdminMessage && !isMe && (
-              <div className="absolute -top-2.5 left-2 px-2 py-0.5 bg-[#5865F2] text-white text-[9px] font-black uppercase tracking-[0.2em] rounded-full shadow-lg border border-white/20 select-none">
-                Admin Broadcast
-              </div>
-            )}
             {/* Hover/Tap Actions Bar */}
             <div 
               onClick={(e) => e.stopPropagation()}
@@ -288,13 +277,13 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
                     />
                   </div>
                   {displayCaption && (
-                    <div className="markdown-body select-text font-sans text-sm md:text-[15px] text-[var(--chat-bubble-text)] mt-1.5 leading-normal">
+                    <div className={`markdown-body select-text font-sans text-sm md:text-[15px] mt-1.5 leading-normal ${isMe ? 'text-[var(--chat-bubble-me-text)]' : 'text-[var(--chat-bubble-text)]'}`}>
                       <Markdown
                         components={{
                           p: ({ children }) => <p className="mb-1.5 last:mb-0 leading-normal">{children}</p>,
-                          h1: ({ children }) => <h1 className="text-sm font-extrabold mt-2.5 mb-1 block first:mt-0 text-[var(--chat-bubble-text)]">{children}</h1>,
-                          h2: ({ children }) => <h2 className="text-xs font-bold mt-2 mb-0.5 block first:mt-0 text-[var(--chat-bubble-text)]">{children}</h2>,
-                          h3: ({ children }) => <h3 className="text-xs font-semibold mt-1.5 mb-0.5 block first:mt-0 text-[var(--chat-bubble-text)]/95">{children}</h3>,
+                          h1: ({ children }) => <h1 className="text-sm font-extrabold mt-2.5 mb-1 block first:mt-0 text-inherit">{children}</h1>,
+                          h2: ({ children }) => <h2 className="text-xs font-bold mt-2 mb-0.5 block first:mt-0 text-inherit">{children}</h2>,
+                          h3: ({ children }) => <h3 className="text-xs font-semibold mt-1.5 mb-0.5 block first:mt-0 text-inherit opacity-95">{children}</h3>,
                           ul: ({ children }) => <ul className="list-disc pl-4 my-1 space-y-0.5 block">{children}</ul>,
                           ol: ({ children }) => <ol className="list-decimal pl-4 my-1 space-y-0.5 block">{children}</ol>,
                           li: ({ children }) => <li className="leading-normal">{children}</li>,
@@ -311,13 +300,13 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
                   <video src={message.content} controls className="w-full h-auto" />
                 </div>
               ) : (
-                <div className="markdown-body select-text font-sans text-[15px] text-[var(--chat-bubble-text)] leading-normal">
+                <div className={`markdown-body select-text font-sans text-[15px] leading-normal ${isMe ? 'text-[var(--chat-bubble-me-text)]' : 'text-[var(--chat-bubble-text)]'}`}>
                   <Markdown
                     components={{
                       p: ({ children }) => <p className="mb-1.5 last:mb-0 leading-normal">{children}</p>,
-                      h1: ({ children }) => <h1 className="text-base font-extrabold mt-2.5 mb-1 block first:mt-0 text-[var(--chat-bubble-text)]">{children}</h1>,
-                      h2: ({ children }) => <h2 className="text-sm font-bold mt-2 mb-0.5 block first:mt-0 text-[var(--chat-bubble-text)]">{children}</h2>,
-                      h3: ({ children }) => <h3 className="text-xs font-bold mt-1.5 mb-0.5 block first:mt-0 text-[var(--chat-bubble-text)]/95">{children}</h3>,
+                      h1: ({ children }) => <h1 className="text-base font-extrabold mt-2.5 mb-1 block first:mt-0 text-inherit">{children}</h1>,
+                      h2: ({ children }) => <h2 className="text-sm font-bold mt-2 mb-0.5 block first:mt-0 text-inherit">{children}</h2>,
+                      h3: ({ children }) => <h3 className="text-xs font-bold mt-1.5 mb-0.5 block first:mt-0 text-inherit opacity-95">{children}</h3>,
                       ul: ({ children }) => <ul className="list-disc pl-4 my-1 space-y-0.5 block">{children}</ul>,
                       ol: ({ children }) => <ol className="list-decimal pl-4 my-1 space-y-0.5 block">{children}</ol>,
                       li: ({ children }) => <li className="leading-normal">{children}</li>,
@@ -343,7 +332,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
                       onClick={() => handleReact(emoji)}
                       className={`flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] transition-colors ${
                         hasReacted 
-                          ? 'bg-[#5865F2]/15 border-[#5865F2] text-[#5865F2]' 
+                          ? 'bg-[var(--accent)]/15 border-[var(--accent)] text-[var(--accent)]' 
                           : 'bg-[var(--bg-modifier-selected)] border-transparent hover:border-[var(--border-subtle)] text-[var(--text-normal)]'
                       }`}
                     >

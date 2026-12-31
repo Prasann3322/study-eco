@@ -26,32 +26,32 @@ export default function UserList({ onClose }: UserListProps) {
   }, []);
 
   const onlineUsers = users.filter(u => {
-    if (u.status === 'offline') return false;
+    if (u.status === 'offline' || u.status === 'busy') return false;
     if (!u.lastSeen) return false; 
     
-    // Check if lastSeen is within the last 60 seconds
+    // Keep both active and idle open tabs visible within heartbeat tolerance
     const lastSeenDate = (u.lastSeen as any)?.toDate?.() || new Date(u.lastSeen as any);
     const diff = (new Date().getTime() - lastSeenDate.getTime()) / 1000;
-    return diff < 60; // 1 minute threshold
+    return diff < 120;
   });
 
   const getEffectiveStatus = (user: UserProfile) => {
-    if (user.status === 'offline') return 'offline';
-    if (!user.lastSeen) return 'offline';
+    if (user.status === 'offline' || user.status === 'busy') return 'busy';
+    if (!user.lastSeen) return 'busy';
 
     const lastSeenDate = (user.lastSeen as any)?.toDate?.() || new Date(user.lastSeen as any);
     const diff = (new Date().getTime() - lastSeenDate.getTime()) / 1000;
     
-    if (diff > 60) return 'offline'; // Heartbeat lost, mark as offline
+    if (diff > 120) return 'busy';
     return user.status || 'online';
   };
 
   const getStatusColor = (status: string) => {
     switch (status) {
-      case 'online': return 'bg-[#23A559]';
-      case 'busy': return 'bg-[#F23F43]';
-      case 'idle': return 'bg-[#F0B232]';
-      default: return 'bg-[#949BA4]';
+      case 'online': return 'bg-[var(--accent)]';
+      case 'busy': return 'bg-rose-500';
+      case 'idle': return 'bg-amber-400';
+      default: return 'bg-[var(--text-muted)]';
     }
   };
 
@@ -75,7 +75,7 @@ export default function UserList({ onClose }: UserListProps) {
           {users.map((user) => {
             const effectiveStatus = getEffectiveStatus(user);
             return (
-              <div key={user.uid} className={`flex items-center gap-2 py-1 px-2 rounded hover:bg-[var(--bg-modifier-hover)] cursor-pointer group transition-colors ${effectiveStatus === 'offline' ? 'opacity-40' : ''}`}>
+              <div key={user.uid} className={`flex items-center gap-2 py-1 px-2 rounded hover:bg-[var(--bg-modifier-hover)] cursor-pointer group transition-colors ${effectiveStatus === 'busy' ? 'opacity-50' : ''}`}>
                 <div className="relative shrink-0">
                   {user.photoURL ? (
                     <img 

@@ -7,10 +7,12 @@ import {
   useLocation
 } from 'react-router-dom';
 import { auth, db } from './lib/firebase';
-import { doc, setDoc, serverTimestamp, onSnapshot } from 'firebase/firestore';
+import { doc, updateDoc, serverTimestamp, onSnapshot } from 'firebase/firestore';
 import AuthPage from './components/auth/AuthPage';
 import DiscordLayout from './components/layout/DiscordLayout';
 import ProfilePage from './components/profile/ProfilePage';
+import StudyTimerPage from './components/timer/StudyTimerPage';
+import StudyTimerBanner from './components/timer/StudyTimerBanner';
 import AdminLayout from './components/admin/AdminLayout';
 import AdminDashboard from './components/admin/AdminDashboard';
 import MetricsManager from './components/admin/MetricsManager';
@@ -20,13 +22,15 @@ import GlobalMonitoring from './components/admin/GlobalMonitoring';
 import AnnouncementManager from './components/admin/AnnouncementManager';
 import FeedbackTerminal from './components/admin/FeedbackTerminal';
 import GlobalUserRegistry from './components/admin/GlobalUserRegistry';
+import AdminNotifications from './components/admin/AdminNotifications';
 import Leaderboard from './components/leaderboard/Leaderboard';
 import { Loader2 } from 'lucide-react';
 import { NotificationProvider } from './context/NotificationContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { StudyTimerProvider } from './context/StudyTimerContext';
 
 function AppContent() {
-  const { user, isAdmin, isSuperAdmin, loading, impersonatedUser } = useAuth();
+  const { user, roomId, isAdmin, isSuperAdmin, loading, needsGoogleSetup, impersonatedUser } = useAuth();
   const location = useLocation();
 
   // Dynamic document title syncing for overall router actions
@@ -36,12 +40,16 @@ function AppContent() {
       document.title = 'login';
     } else if (path === '/profile') {
       document.title = 'profile';
+    } else if (path === '/timer') {
+      document.title = 'study timer';
     } else if (path === '/admin') {
       document.title = 'overview';
     } else if (path === '/admin/metrics') {
       document.title = 'metrics config';
     } else if (path === '/admin/users') {
       document.title = 'users';
+    } else if (path === '/admin/notifications') {
+      document.title = 'notifications';
     } else if (path === '/admin/announcements') {
       document.title = 'announcements';
     } else if (path.startsWith('/admin/user/')) {
@@ -60,65 +68,73 @@ function AppContent() {
   }, [location.pathname]);
 
   // Presence Heartbeat & Visibility Listeners
+  // - Active on this webpage (visible & focused) -> 'online'
+  // - Open in browser but on another tab/window -> 'idle'
+  // - Closed / left the website -> 'busy'
   useEffect(() => {
-    if (!user || impersonatedUser) return;
+    if (!user || !roomId || needsGoogleSetup || impersonatedUser) return;
 
     const userRef = doc(db, 'users', user.uid);
-    let offlineTimeout: NodeJS.Timeout;
-    
-    const updateStatus = async (status?: 'online' | 'offline' | 'idle') => {
+    let lastStatus: 'online' | 'idle' | 'busy' | null = null;
+    let lastWriteAt = 0;
+
+    const computePresence = (): 'online' | 'idle' => {
+      if (document.visibilityState === 'visible' && document.hasFocus()) {
+        return 'online';
+      }
+      return 'idle';
+    };
+
+    const updateStatus = async (status: 'online' | 'idle' | 'busy', force = false) => {
+      const now = Date.now();
+      if (!force && lastStatus === status && now - lastWriteAt < 40000) {
+        return;
+      }
+      lastStatus = status;
+      lastWriteAt = now;
       try {
-        await setDoc(userRef, { 
-          status: status || 'online', 
-          lastSeen: serverTimestamp() 
-        }, { merge: true });
-      } catch (err) {
-        // Silent fail for presence
+        await updateDoc(userRef, {
+          status,
+          lastSeen: serverTimestamp()
+        });
+      } catch {
+        // Silent fail for presence (never create a partial doc without roomId)
       }
     };
 
-    updateStatus('online');
+    updateStatus(computePresence(), true);
 
     const heartbeat = setInterval(() => {
-      if (document.visibilityState === 'visible' && document.hasFocus()) {
-        updateStatus('online');
-      }
+      updateStatus(computePresence(), true);
     }, 45000);
 
     const handlePresenceChange = () => {
-      if (document.visibilityState === 'visible' && document.hasFocus()) {
-        if (offlineTimeout) clearTimeout(offlineTimeout);
-        updateStatus('online');
-      } else {
-        if (offlineTimeout) clearTimeout(offlineTimeout);
-        offlineTimeout = setTimeout(() => {
-          updateStatus('offline');
-        }, 45000);
-      }
+      updateStatus(computePresence());
     };
 
     const handleUnload = () => {
-      updateStatus('offline');
+      updateStatus('busy', true);
     };
 
     document.addEventListener('visibilitychange', handlePresenceChange);
     window.addEventListener('focus', handlePresenceChange);
     window.addEventListener('blur', handlePresenceChange);
+    window.addEventListener('pagehide', handleUnload);
     window.addEventListener('beforeunload', handleUnload);
 
     return () => {
       clearInterval(heartbeat);
-      if (offlineTimeout) clearTimeout(offlineTimeout);
       document.removeEventListener('visibilitychange', handlePresenceChange);
       window.removeEventListener('focus', handlePresenceChange);
       window.removeEventListener('blur', handlePresenceChange);
+      window.removeEventListener('pagehide', handleUnload);
       window.removeEventListener('beforeunload', handleUnload);
     };
-  }, [user]);
+  }, [user, roomId, needsGoogleSetup, impersonatedUser]);
 
   // Theme Listener
   useEffect(() => {
-    if (!user) return;
+    if (!user || needsGoogleSetup) return;
     
     // We can still listen to the theme of the impersonated user if we want the admin to see their theme
     const unsubscribeTheme = onSnapshot(doc(db, 'users', user.uid), (doc) => {
@@ -139,10 +155,14 @@ function AppContent() {
 
   if (loading) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[#313338] text-white">
-        <Loader2 className="w-12 h-12 animate-spin text-[#5865F2]" />
+      <div className="h-screen w-screen flex items-center justify-center bg-[var(--bg-primary)] text-[var(--header-primary)]">
+        <Loader2 className="w-7 h-7 animate-spin text-[var(--accent)]" />
       </div>
     );
+  }
+
+  if (user && needsGoogleSetup) {
+    return <AuthPage />;
   }
 
   return (
@@ -181,6 +201,14 @@ function AppContent() {
             : <Navigate to="/login" />
         } 
       />
+      <Route 
+        path="/timer" 
+        element={
+          user 
+            ? <StudyTimerPage />
+            : <Navigate to="/login" />
+        } 
+      />
 
       {/* Admin Routes */}
       <Route 
@@ -204,6 +232,14 @@ function AppContent() {
         element={
           user && isAdmin 
             ? <AdminLayout><UserManagement /></AdminLayout> 
+            : <Navigate to="/login" />
+        } 
+      />
+      <Route 
+        path="/admin/notifications" 
+        element={
+          user && isAdmin 
+            ? <AdminLayout><AdminNotifications /></AdminLayout> 
             : <Navigate to="/login" />
         } 
       />
@@ -264,11 +300,14 @@ function AppContent() {
 export default function App() {
   return (
     <AuthProvider>
-      <NotificationProvider>
-        <Router>
-          <AppContent />
-        </Router>
-      </NotificationProvider>
+      <StudyTimerProvider>
+        <NotificationProvider>
+          <Router>
+            <StudyTimerBanner />
+            <AppContent />
+          </Router>
+        </NotificationProvider>
+      </StudyTimerProvider>
     </AuthProvider>
   );
 }

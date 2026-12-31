@@ -1,15 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { db, auth } from '../../lib/firebase';
 import { collection, addDoc, serverTimestamp, query, orderBy, getDocs, deleteDoc, doc } from 'firebase/firestore';
-import { 
-  Megaphone, 
-  Send, 
-  Trash2, 
-  Calendar,
-  AlertCircle,
-  CheckCircle2,
-  Tractor
-} from 'lucide-react';
+import { Megaphone, Send, Trash2, CheckCircle2 } from 'lucide-react';
 import { format } from 'date-fns';
 import { useAuth } from '../../context/AuthContext';
 import { triggerPushNotification } from '../../lib/push-trigger';
@@ -46,20 +38,19 @@ export default function AnnouncementManager() {
 
     setLoading(true);
     try {
-      await addDoc(collection(db, 'rooms', roomId, 'announcements'), {
+      const announcementRef = await addDoc(
+  collection(db, 'rooms', roomId, 'announcements'), {
         title: title.trim(),
         content: content.trim(),
         authorId: auth.currentUser?.uid,
         authorName: auth.currentUser?.displayName || 'Admin',
-        createdAt: serverTimestamp()
+        createdAt: serverTimestamp(),
       });
 
-      // Trigger client-initiated push notifications via FCM
       triggerPushNotification(roomId, {
-        title: `New Announcement: ${title.trim()}`,
-        body: content.trim(),
-        url: '/?announcements=true'
-      });
+  type: 'announcement',
+  announcementId: announcementRef.id
+});
       setTitle('');
       setContent('');
       setSuccess(true);
@@ -84,129 +75,113 @@ export default function AnnouncementManager() {
   };
 
   return (
-    <div className="p-4 md:p-8">
-      <header className="mb-6 md:mb-10">
-        <h2 className="text-2xl md:text-3xl font-bold text-[var(--header-primary)] mb-1 md:mb-2">Announcement Hub</h2>
-        <p className="text-xs md:text-sm text-[var(--text-muted)]">Broadcast important updates and notifications to all users.</p>
+    <div className="px-5 py-8 md:px-10 md:py-10 space-y-10">
+      <header className="pb-6 border-b border-[var(--border-subtle)] space-y-1">
+        <h2 className="text-2xl md:text-3xl font-semibold text-[var(--header-primary)] tracking-tight">Announcements</h2>
+        <p className="text-sm text-[var(--text-muted)]">Share updates and notices with everyone in the room.</p>
       </header>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 md:gap-8">
+      <div className="grid grid-cols-1 lg:grid-cols-[1fr_1.2fr] gap-12">
         {/* Composer */}
-        <div className="space-y-6">
-          <div className="bg-[var(--bg-secondary)] p-5 md:p-8 rounded-2xl border border-[var(--border-subtle)] shadow-xl">
-            <div className="flex items-center gap-3 mb-6 md:mb-8">
-              <div className="p-2 bg-[#5865F2]/20 rounded-lg">
-                <Megaphone className="w-5 h-5 text-[#5865F2]" />
-              </div>
-              <h3 className="text-base md:text-lg font-bold text-[var(--header-primary)]">Create Announcement</h3>
+        <section className="space-y-6">
+          <h3 className="text-base font-semibold text-[var(--header-primary)]">New announcement</h3>
+          <form onSubmit={handleSend} className="space-y-6">
+            <div className="space-y-1">
+              <label className="text-xs text-[var(--text-muted)] block">Title</label>
+              <input
+                type="text"
+                placeholder="Weekly schedule update"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="eco-field"
+                required
+              />
             </div>
 
-            <form onSubmit={handleSend} className="space-y-4 md:space-y-6">
-              <div className="space-y-1.5 md:space-y-2">
-                <label className="text-[9px] md:text-[10px] font-bold text-[var(--text-muted)] uppercase tracking-widest ml-1">Title</label>
-                <input 
-                  type="text" 
-                  placeholder="E.g., System Maintenance"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] p-3 rounded-xl border border-[var(--border-subtle)] focus:border-[#5865F2] outline-none transition-all text-xs md:text-sm font-medium"
-                  required
-                />
-              </div>
+            <div className="space-y-1">
+              <label className="text-xs text-[var(--text-muted)] block">Message</label>
+              <textarea
+                placeholder="Write your update..."
+                value={content}
+                onChange={(e) => setContent(e.target.value)}
+                className="w-full bg-transparent text-[var(--header-primary)] py-3 px-0 border-0 border-b border-[var(--border-subtle)] focus:border-[var(--accent)] outline-none transition-colors text-[15px] min-h-[140px] resize-none placeholder:text-[var(--text-muted)]/60 leading-relaxed"
+                required
+              />
+            </div>
 
-              <div className="space-y-1.5 md:space-y-2">
-                <label className="text-[9px] md:text-[10px] font-bold text-[var(--text-muted)] uppercase tracking-widest ml-1">Message Content</label>
-                <textarea 
-                  placeholder="What's happening?"
-                  value={content}
-                  onChange={(e) => setContent(e.target.value)}
-                  className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] p-3 rounded-xl border border-[var(--border-subtle)] focus:border-[#5865F2] outline-none transition-all text-xs md:text-sm font-medium min-h-[120px] md:min-h-[160px] resize-none"
-                  required
-                />
-              </div>
-
-              <button 
+            <div className="flex items-center gap-4">
+              <button
                 type="submit"
                 disabled={loading}
-                className="w-full flex items-center justify-center gap-2 bg-[#5865F2] hover:bg-[#4752C4] text-white py-3 md:py-3.5 rounded-xl text-sm md:text-base font-bold transition-all disabled:opacity-50"
+                className="eco-btn-primary px-6 py-2.5 text-sm flex items-center gap-2"
               >
-                {loading ? 'Sending...' : (
-                  <>
-                    <Send className="w-3.5 h-3.5 md:w-4 md:h-4" /> Broadcast Update
-                  </>
-                )}
+                <Send className="w-4 h-4" />
+                {loading ? 'Publishing...' : 'Publish update'}
               </button>
 
               {success && (
-                <div className="flex items-center gap-2 text-[#23A559] bg-[#23A559]/10 p-3 rounded-lg text-xs font-bold animate-in fade-in slide-in-from-top-1">
-                  <CheckCircle2 className="w-3.5 h-3.5 md:w-4 md:h-4" /> Announcement sent successfully!
-                </div>
-              )}
-            </form>
-          </div>
-        </div>
-
-        {/* History */}
-        <div className="space-y-6">
-          <div className="bg-[var(--bg-secondary)] p-5 md:p-8 rounded-2xl border border-[var(--border-subtle)] shadow-xl min-h-[400px] md:min-h-[500px]">
-             <h3 className="text-base md:text-lg font-bold text-[var(--header-primary)] mb-6 md:mb-8 flex items-center justify-between">
-              Recent Broadcasts
-              <span className="text-[8px] md:text-[10px] font-black bg-[#5865F2]/10 text-[#5865F2] px-2 py-1 rounded">
-                {announcements.length} ARCHIVED
-              </span>
-            </h3>
-
-            <div className="space-y-3 md:space-y-4">
-              {announcements.map((a) => (
-                <div key={a.id} className="p-4 md:p-5 bg-[var(--bg-primary)] rounded-xl border border-[var(--border-subtle)] hover:bg-[var(--bg-modifier-hover)] transition-all group">
-                  <div className="flex items-start justify-between mb-2 gap-4">
-                    <h4 className="font-bold text-sm md:text-base text-[var(--text-normal)] leading-tight">{a.title}</h4>
-                    {confirmDeleteId === a.id ? (
-                      <div className="flex items-center gap-1.5 shrink-0 animate-fade-in">
-                        <button
-                          onClick={() => handleDelete(a.id)}
-                          className="px-2 py-1 bg-[#ED4245] hover:bg-[#C03537] text-white rounded text-[10px] font-bold transition-all"
-                        >
-                          Confirm
-                        </button>
-                        <button
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="px-2 py-1 bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] border border-[var(--border-subtle)] rounded text-[10px] font-bold transition-all"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    ) : (
-                      <button 
-                        onClick={() => setConfirmDeleteId(a.id)}
-                        className="opacity-100 lg:opacity-0 lg:group-hover:opacity-100 p-1.5 md:p-2 text-[#ED4245] hover:bg-[#ED4245]/10 rounded-lg transition-all shrink-0"
-                      >
-                        <Trash2 className="w-3.5 h-3.5 md:w-4 md:h-4" />
-                      </button>
-                    )}
-                  </div>
-                  <p className="text-xs md:text-sm text-[var(--text-muted)] mb-3 md:mb-4 line-clamp-3 leading-relaxed">{a.content}</p>
-                  <div className="flex items-center justify-between pt-3 md:pt-4 border-t border-[var(--border-subtle)]">
-                    <div className="flex items-center gap-1.5 md:gap-2 text-[8px] md:text-[10px] font-bold text-[var(--text-muted)] uppercase">
-                      <Calendar className="w-3 h-3" />
-                      {a.createdAt ? format(a.createdAt.toDate(), 'MMM d, HH:mm') : 'Just now'}
-                    </div>
-                    <div className="text-[8px] md:text-[10px] font-bold text-[#5865F2] uppercase truncate max-w-[100px]">
-                      By {a.authorName}
-                    </div>
-                  </div>
-                </div>
-              ))}
-
-              {announcements.length === 0 && (
-                <div className="h-64 flex flex-col items-center justify-center text-[var(--text-muted)]">
-                   <Megaphone className="w-10 h-10 md:w-12 md:h-12 opacity-5 mb-4" />
-                   <p className="italic text-xs md:text-sm">No announcements broadcasted yet.</p>
-                </div>
+                <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--accent)]">
+                  <CheckCircle2 className="w-4 h-4" /> Published
+                </span>
               )}
             </div>
+          </form>
+        </section>
+
+        {/* History */}
+        <section className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-base font-semibold text-[var(--header-primary)]">Recent updates</h3>
+            <span className="text-xs font-mono tabular-nums text-[var(--text-muted)]">{announcements.length} total</span>
           </div>
-        </div>
+
+          <div className="divide-y divide-[var(--border-subtle)] border-t border-b border-[var(--border-subtle)]">
+            {announcements.map((a) => (
+              <article key={a.id} className="py-5 group space-y-2">
+                <div className="flex items-start justify-between gap-4">
+                  <h4 className="font-medium text-[15px] text-[var(--header-primary)] leading-snug">{a.title}</h4>
+                  {confirmDeleteId === a.id ? (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        onClick={() => handleDelete(a.id)}
+                        className="px-3 py-1 bg-rose-500 hover:bg-rose-600 text-white rounded-full text-xs font-medium transition-colors cursor-pointer"
+                      >
+                        Delete
+                      </button>
+                      <button
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="eco-btn-soft px-3 py-1 text-xs"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      onClick={() => setConfirmDeleteId(a.id)}
+                      className="opacity-70 lg:opacity-0 lg:group-hover:opacity-100 p-1.5 text-[var(--text-muted)] hover:text-rose-500 rounded-full transition-all shrink-0 cursor-pointer"
+                      aria-label="Delete announcement"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+                <p className="text-sm text-[var(--text-normal)]/85 leading-relaxed whitespace-pre-wrap">{a.content}</p>
+                <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] pt-1">
+                  <span>{a.createdAt ? format(a.createdAt.toDate(), 'MMM d, HH:mm') : 'Just now'}</span>
+                  <span>·</span>
+                  <span>{a.authorName}</span>
+                </div>
+              </article>
+            ))}
+
+            {announcements.length === 0 && (
+              <div className="py-16 flex flex-col items-center justify-center text-[var(--text-muted)] gap-2">
+                <Megaphone className="w-7 h-7 opacity-30" />
+                <p className="text-sm">No announcements published yet.</p>
+              </div>
+            )}
+          </div>
+        </section>
       </div>
     </div>
   );

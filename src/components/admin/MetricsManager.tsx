@@ -1,34 +1,30 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { db } from '../../lib/firebase';
-import { 
-  doc, 
-  setDoc, 
-  onSnapshot, 
-  updateDoc, 
-  deleteField, 
-  collection, 
-  getDocs, 
-  where, 
-  query 
+import {
+  doc,
+  setDoc,
+  onSnapshot,
+  updateDoc,
+  deleteField,
+  collection,
+  getDocs,
+  where,
+  query,
 } from 'firebase/firestore';
 import { useAuth } from '../../context/AuthContext';
-import { 
-  Plus, 
-  Trash2, 
-  Activity, 
-  Info, 
-  RotateCcw,
-  BarChart3,
-  CheckCircle2,
-  LayoutGrid,
-  ChevronRight,
-  TrendingUp,
-  Target,
-  SlidersHorizontal,
-  Zap
-} from 'lucide-react';
+import { Plus, Trash2, Info, CheckCircle2, RotateCcw, Check, Calendar } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { format } from 'date-fns';
+import {
+  DEFAULT_WEEKLY_TEST_CONFIG,
+  WEEK_DAYS,
+  WeeklyTestConfig,
+  clampDayOfWeek,
+  clampTestWeight,
+  getEffectiveWeights,
+  getWeeklyTestDayName,
+  parseWeeklyTestConfig,
+} from '../../lib/weekly-test';
 
 export interface MetricConfig {
   id: string;
@@ -44,25 +40,87 @@ export const DEFAULT_METRICS: MetricConfig[] = [
   { id: 'tasks', displayName: 'Todo Targets', type: 'boolean', weight: 40, displayFormat: 'consistency' },
   { id: 'flashcardsRevision', displayName: 'Flashcards', type: 'number', weight: 20, displayFormat: 'heatmap', standard: 70, elite: 150 },
   { id: 'practiceQuestions', displayName: 'Practice Qs', type: 'number', weight: 20, displayFormat: 'heatmap', standard: 50, elite: 150 },
-  { id: 'studyHours', displayName: 'Study Hours', type: 'number', weight: 20, displayFormat: 'weekly', standard: 7, elite: 13 }
+  { id: 'studyHours', displayName: 'Study Hours', type: 'number', weight: 20, displayFormat: 'weekly', standard: 7, elite: 13 },
 ];
+
+function clampWeight(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+function serializeMetrics(list: MetricConfig[]): string {
+  return JSON.stringify(
+    list.map((m) => ({
+      id: m.id,
+      displayName: m.displayName,
+      type: m.type,
+      weight: clampWeight(m.weight),
+      displayFormat: m.displayFormat,
+      ...(m.type === 'number'
+        ? {
+            standard: m.standard ?? 50,
+            elite: m.elite ?? 150,
+          }
+        : {}),
+    }))
+  );
+}
 
 export default function MetricsManager() {
   const { roomId, adminRoomId } = useAuth();
+  const [savedMetrics, setSavedMetrics] = useState<MetricConfig[]>([]);
   const [metrics, setMetrics] = useState<MetricConfig[]>([]);
+  const [savedWeeklyTest, setSavedWeeklyTest] = useState<WeeklyTestConfig>({ ...DEFAULT_WEEKLY_TEST_CONFIG });
+  const [weeklyTest, setWeeklyTest] = useState<WeeklyTestConfig>({ ...DEFAULT_WEEKLY_TEST_CONFIG });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  // Form State
   const [displayName, setDisplayName] = useState('');
   const [id, setId] = useState('');
   const [type, setType] = useState<'number' | 'boolean'>('number');
   const [displayFormat, setDisplayFormat] = useState<'heatmap' | 'weekly' | 'consistency'>('heatmap');
+  const [newWeight, setNewWeight] = useState<number>(0);
   const [standard, setStandard] = useState(50);
   const [elite, setElite] = useState(150);
 
   const [errorMessage, setErrorMessage] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const [saveSuccess, setSaveSuccess] = useState(false);
   const [metricToDeleteId, setMetricToDeleteId] = useState<string | null>(null);
+
+  const hasUnsavedChangesRef = useRef(false);
+  const initializedRoomRef = useRef<string | null>(null);
+
+  const totalWeight = useMemo(
+    () => metrics.reduce((sum, m) => sum + clampWeight(m.weight), 0),
+    [metrics]
+  );
+
+  const hasUnsavedChanges = useMemo(
+    () =>
+      serializeMetrics(metrics) !== serializeMetrics(savedMetrics) ||
+      weeklyTest.enabled !== savedWeeklyTest.enabled ||
+      clampTestWeight(weeklyTest.weight) !== clampTestWeight(savedWeeklyTest.weight) ||
+      clampDayOfWeek(weeklyTest.dayOfWeek) !== clampDayOfWeek(savedWeeklyTest.dayOfWeek),
+    [metrics, savedMetrics, weeklyTest, savedWeeklyTest]
+  );
+
+  const selectedTestDayName = getWeeklyTestDayName(weeklyTest.dayOfWeek);
+
+  // Preview of exact test-day weights when weekly test is enabled (always sums to 100%)
+  const testDayPreview = useMemo(() => {
+    const safeDay = clampDayOfWeek(weeklyTest.dayOfWeek);
+    const sampleTestDate = new Date(2026, 0, 4 + safeDay); // Jan 4, 2026 is Sunday (0)
+    return getEffectiveWeights(
+      metrics.map((m) => ({ ...m, weight: clampWeight(m.weight) })),
+      { enabled: true, weight: clampTestWeight(weeklyTest.weight), dayOfWeek: safeDay },
+      sampleTestDate
+    );
+  }, [metrics, weeklyTest.weight, weeklyTest.dayOfWeek]);
+
+  useEffect(() => {
+    hasUnsavedChangesRef.current = hasUnsavedChanges;
+  }, [hasUnsavedChanges]);
 
   useEffect(() => {
     const activeRoomId = roomId || adminRoomId;
@@ -71,30 +129,48 @@ export default function MetricsManager() {
       return;
     }
 
+    if (initializedRoomRef.current !== activeRoomId) {
+      initializedRoomRef.current = activeRoomId;
+      hasUnsavedChangesRef.current = false;
+      setSaveError('');
+      setSaveSuccess(false);
+      setErrorMessage('');
+      setMetricToDeleteId(null);
+    }
+
     setLoading(true);
     const docRef = doc(db, 'rooms', activeRoomId, 'config', 'metrics');
-    
-    const unsubscribe = onSnapshot(docRef, (snap) => {
-      if (snap.exists()) {
-        const data = snap.data();
-        if (data && Array.isArray(data.metrics)) {
-          setMetrics(data.metrics);
-        } else {
-          setMetrics(DEFAULT_METRICS);
+
+    const unsubscribe = onSnapshot(
+      docRef,
+      (snap) => {
+        const docData = snap.exists() ? snap.data() : undefined;
+        const nextList: MetricConfig[] =
+          docData && Array.isArray(docData.metrics)
+            ? docData.metrics.map((m: MetricConfig) => ({
+                ...m,
+                weight: clampWeight(Number(m.weight) || 0),
+              }))
+            : DEFAULT_METRICS.map((m) => ({ ...m }));
+        const nextWeeklyTest = parseWeeklyTestConfig(docData);
+
+        setSavedMetrics(nextList);
+        setSavedWeeklyTest(nextWeeklyTest);
+        if (!hasUnsavedChangesRef.current) {
+          setMetrics(nextList);
+          setWeeklyTest(nextWeeklyTest);
         }
-      } else {
-        setMetrics(DEFAULT_METRICS);
+        setLoading(false);
+      },
+      (err) => {
+        console.error('Error subscribing to room metrics:', err);
+        setLoading(false);
       }
-      setLoading(false);
-    }, (err) => {
-      console.error("Error subscribing to room metrics:", err);
-      setLoading(false);
-    });
+    );
 
     return () => unsubscribe();
   }, [roomId, adminRoomId]);
 
-  // Clean form and auto-slugify
   useEffect(() => {
     const slug = displayName
       .toLowerCase()
@@ -108,72 +184,31 @@ export default function MetricsManager() {
     const activeRoomId = roomId || adminRoomId;
     if (!activeRoomId) return;
     setSaving(true);
+    setSaveError('');
     try {
+      const defaults = DEFAULT_METRICS.map((m) => ({ ...m }));
       const docRef = doc(db, 'rooms', activeRoomId, 'config', 'metrics');
-      await setDoc(docRef, { metrics: DEFAULT_METRICS }, { merge: true });
+      await setDoc(docRef, { metrics: defaults }, { merge: true });
+      setSavedMetrics(defaults);
+      setMetrics(defaults);
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 2500);
     } catch (err) {
-      console.error("Error initializing mock defaults:", err);
+      console.error('Error initializing defaults:', err);
+      setSaveError('Could not load default metrics. Please try again.');
     } finally {
       setSaving(false);
     }
   };
 
-  const handleWeightAdjustment = async (targetId: string, newValue: number) => {
-    if (metrics.length <= 1) return;
-    
-    const targetIdx = metrics.findIndex(m => m.id === targetId);
-    if (targetIdx === -1) return;
-
-    const oldValue = metrics[targetIdx].weight;
-    const delta = newValue - oldValue;
-    
-    const updatedMetrics = [...metrics];
-    updatedMetrics[targetIdx].weight = newValue;
-
-    // Distribute the inverse of delta across other items
-    const otherMetrics = updatedMetrics.filter(m => m.id !== targetId);
-    const sumOthers = otherMetrics.reduce((s, m) => s + m.weight, 0);
-
-    if (sumOthers === 0) {
-      // If others are all 0, distribute equally
-      const share = Math.floor(delta / otherMetrics.length);
-      otherMetrics.forEach(m => {
-        m.weight = Math.max(0, m.weight - share);
-      });
-    } else {
-      // Distribute proportionally
-      otherMetrics.forEach(m => {
-        const proportion = m.weight / sumOthers;
-        m.weight = Math.max(0, Math.round(m.weight - (delta * proportion)));
-      });
-    }
-
-    // Final normalization to ensure exactly 100
-    let finalSum = updatedMetrics.reduce((s, m) => s + m.weight, 0);
-    let roundingError = 100 - finalSum;
-    
-    if (roundingError !== 0) {
-      // Apply error to the one with largest weight that isn't the target
-      const compensator = updatedMetrics
-        .filter(m => m.id !== targetId)
-        .sort((a, b) => b.weight - a.weight)[0] || updatedMetrics[0];
-      compensator.weight = Math.max(0, compensator.weight + roundingError);
-    }
-
-    // Double check sum (last resort)
-    finalSum = updatedMetrics.reduce((s, m) => s + m.weight, 0);
-    if (finalSum !== 100) {
-      updatedMetrics[0].weight += (100 - finalSum);
-    }
-
-    setMetrics(updatedMetrics);
-    
-    // Auto-save to Firebase (debounce ideally, but here we save on change)
-    const activeRoomId = roomId || adminRoomId;
-    if (activeRoomId) {
-      const docRef = doc(db, 'rooms', activeRoomId, 'config', 'metrics');
-      await setDoc(docRef, { metrics: updatedMetrics });
-    }
+  // Manual only: updates solely the targeted metric without touching any other metric or auto-saving
+  const handleWeightChange = (targetId: string, newValue: number) => {
+    const clamped = clampWeight(newValue);
+    setSaveError('');
+    setSaveSuccess(false);
+    setMetrics((prev) =>
+      prev.map((m) => (m.id === targetId ? { ...m, weight: clamped } : m))
+    );
   };
 
   const handleTypeChange = (newType: 'number' | 'boolean') => {
@@ -185,117 +220,172 @@ export default function MetricsManager() {
     }
   };
 
-  const handleAddMetric = async (e: React.FormEvent) => {
+  const handleAddMetric = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
-    
-    const activeRoomId = roomId || adminRoomId;
-    if (!activeRoomId) return;
+    setSaveError('');
+    setSaveSuccess(false);
 
     if (!displayName.trim() || !id.trim()) {
       setErrorMessage('Please provide a metric name.');
       return;
     }
 
-    if (metrics.some(m => m.id === id)) {
-      setErrorMessage(`A metric with identifier "${id}" already exists.`);
+    if (metrics.some((m) => m.id === id)) {
+      setErrorMessage(`A metric with id "${id}" already exists.`);
       return;
     }
 
-    // When adding a new metric, we give it a default weight (e.g. 10) 
-    // and take it proportionally from others to maintain 100 total.
-    const newWeight = metrics.length === 0 ? 100 : 10;
+    const weightValue = clampWeight(newWeight);
     const newMetric: MetricConfig = {
       id,
       displayName: displayName.trim(),
       type,
-      weight: newWeight,
+      weight: weightValue,
       displayFormat,
       ...(type === 'number' && {
         standard: Number(standard) || 50,
-        elite: Number(elite) || 150
-      })
+        elite: Number(elite) || 150,
+      }),
     };
 
-    let updatedMetrics: MetricConfig[];
-    if (metrics.length > 0) {
-      const reductionProportion = (100 - newWeight) / 100;
-      updatedMetrics = metrics.map(m => ({
-        ...m,
-        weight: Math.round(m.weight * reductionProportion)
-      }));
-      updatedMetrics.push(newMetric);
-      
-      // Normalize
-      const sum = updatedMetrics.reduce((s, m) => s + m.weight, 0);
-      updatedMetrics[0].weight += (100 - sum);
-    } else {
-      updatedMetrics = [newMetric];
-    }
-    
-    setSaving(true);
-    try {
-      const docRef = doc(db, 'rooms', activeRoomId, 'config', 'metrics');
-      await setDoc(docRef, { metrics: updatedMetrics });
-      
-      const usersSnap = await getDocs(query(collection(db, 'users'), where('roomId', '==', activeRoomId)));
-      const todayStr = format(new Date(), 'yyyy-MM-dd');
-      const initialValue = type === 'number' ? 0 : false;
-
-      const batchPromises = usersSnap.docs.map(async (userDoc) => {
-        const statsDocRef = doc(db, 'rooms', activeRoomId, 'users', userDoc.id, 'dailyStats', todayStr);
-        await setDoc(statsDocRef, { [id]: initialValue }, { merge: true });
-      });
-      await Promise.all(batchPromises);
-
-      setDisplayName('');
-      setType('number');
-      setDisplayFormat('heatmap');
-      setStandard(50);
-      setElite(150);
-    } catch (err) {
-      console.error("Error saving metric:", err);
-      setErrorMessage('Permission denied or network failure.');
-    } finally {
-      setSaving(false);
-    }
+    // Add to local draft without altering any existing metric weights
+    setMetrics((prev) => [...prev, newMetric]);
+    setDisplayName('');
+    setType('number');
+    setDisplayFormat('heatmap');
+    setNewWeight(0);
+    setStandard(50);
+    setElite(150);
   };
 
-  const handleDeleteMetric = async (metricId: string) => {
+  const handleIncludeTasksMetric = () => {
+    if (metrics.some((m) => m.id === 'tasks')) return;
+    setSaveError('');
+    setSaveSuccess(false);
+    const tasksMetric: MetricConfig = {
+      id: 'tasks',
+      displayName: 'Todo Targets',
+      type: 'boolean',
+      weight: 0,
+      displayFormat: 'consistency',
+    };
+    setMetrics((prev) => [...prev, tasksMetric]);
+  };
+
+  const handleDeleteMetric = (metricId: string) => {
+    setSaveError('');
+    setSaveSuccess(false);
+    // Remove from local draft without rescaling remaining metrics
+    setMetrics((prev) => prev.filter((m) => m.id !== metricId));
+    setMetricToDeleteId(null);
+  };
+
+  const handleResetDraft = () => {
+    setMetrics(savedMetrics.map((m) => ({ ...m })));
+    setWeeklyTest({ ...savedWeeklyTest });
+    setSaveError('');
+    setErrorMessage('');
+    setSaveSuccess(false);
+    setMetricToDeleteId(null);
+  };
+
+  const handleSaveChanges = async () => {
     const activeRoomId = roomId || adminRoomId;
     if (!activeRoomId) return;
 
-    const remainingMetrics = metrics.filter(m => m.id !== metricId);
-    
-    // Rebalance remaining to sum to 100
-    if (remainingMetrics.length > 0) {
-      const currentSum = remainingMetrics.reduce((s, m) => s + m.weight, 0);
-      const factor = 100 / currentSum;
-      remainingMetrics.forEach(m => {
-        m.weight = Math.round(m.weight * factor);
-      });
-      const finalSum = remainingMetrics.reduce((s, m) => s + m.weight, 0);
-      remainingMetrics[0].weight += (100 - finalSum);
+    setSaveError('');
+    setSaveSuccess(false);
+
+    if (metrics.length === 0) {
+      setSaveError('Add at least one metric totaling 100% before saving.');
+      return;
     }
-    
+
+    const normalizedMetrics: MetricConfig[] = metrics.map((m) => ({
+      ...m,
+      weight: clampWeight(m.weight),
+    }));
+
+    const finalTotal = normalizedMetrics.reduce((sum, m) => sum + m.weight, 0);
+    if (finalTotal !== 100) {
+      setSaveError(
+        `Total weight is ${finalTotal}%. Adjust weights so they equal exactly 100% before saving.`
+      );
+      return;
+    }
+
+    const previousIds = new Set(savedMetrics.map((m) => m.id));
+    const nextIds = new Set(normalizedMetrics.map((m) => m.id));
+    const addedMetrics = normalizedMetrics.filter((m) => !previousIds.has(m.id));
+    const removedMetricIds = savedMetrics
+      .filter((m) => !nextIds.has(m.id))
+      .map((m) => m.id);
+
+    const normalizedWeeklyTest: WeeklyTestConfig = {
+      enabled: Boolean(weeklyTest.enabled),
+      weight: clampTestWeight(weeklyTest.weight),
+      dayOfWeek: clampDayOfWeek(weeklyTest.dayOfWeek),
+    };
+
     setSaving(true);
     try {
       const docRef = doc(db, 'rooms', activeRoomId, 'config', 'metrics');
-      await setDoc(docRef, { metrics: remainingMetrics });
-      
-      const usersSnap = await getDocs(query(collection(db, 'users'), where('roomId', '==', activeRoomId)));
-      const todayStr = format(new Date(), 'yyyy-MM-dd');
+      await setDoc(docRef, {
+        metrics: normalizedMetrics,
+        weeklyTest: normalizedWeeklyTest,
+      }, { merge: true });
 
-      const batchPromises = usersSnap.docs.map(async (userDoc) => {
-        const statsDocRef = doc(db, 'rooms', activeRoomId, 'users', userDoc.id, 'dailyStats', todayStr);
-        try {
-          await updateDoc(statsDocRef, { [metricId]: deleteField() });
-        } catch (e) {}
-      });
-      await Promise.all(batchPromises);
-      setMetricToDeleteId(null);
+      if (addedMetrics.length > 0 || removedMetricIds.length > 0) {
+        const usersSnap = await getDocs(
+          query(collection(db, 'users'), where('roomId', '==', activeRoomId))
+        );
+        const todayStr = format(new Date(), 'yyyy-MM-dd');
+
+        const batchPromises = usersSnap.docs.map(async (userDoc) => {
+          const statsDocRef = doc(
+            db,
+            'rooms',
+            activeRoomId,
+            'users',
+            userDoc.id,
+            'dailyStats',
+            todayStr
+          );
+
+          if (addedMetrics.length > 0) {
+            const initFields: Record<string, number | boolean> = {};
+            addedMetrics.forEach((m) => {
+              initFields[m.id] = m.type === 'number' ? 0 : false;
+            });
+            await setDoc(statsDocRef, initFields, { merge: true });
+          }
+
+          if (removedMetricIds.length > 0) {
+            const deleteFields: Record<string, any> = {};
+            removedMetricIds.forEach((mid) => {
+              deleteFields[mid] = deleteField();
+            });
+            try {
+              await updateDoc(statsDocRef, deleteFields);
+            } catch {
+              // Ignore missing dailyStats docs for inactive users
+            }
+          }
+        });
+
+        await Promise.all(batchPromises);
+      }
+
+      setSavedMetrics(normalizedMetrics);
+      setMetrics(normalizedMetrics);
+      setSavedWeeklyTest(normalizedWeeklyTest);
+      setWeeklyTest(normalizedWeeklyTest);
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 2500);
     } catch (err) {
-      console.error("Delete Failed:", err);
+      console.error('Error saving metrics:', err);
+      setSaveError('Permission denied or network error while saving metrics.');
     } finally {
       setSaving(false);
     }
@@ -303,292 +393,516 @@ export default function MetricsManager() {
 
   if (loading) {
     return (
-      <div className="p-8 flex items-center justify-center">
-        <div className="w-10 h-10 border-4 border-[#5865F2] border-t-transparent rounded-full animate-spin" />
+      <div className="p-10 flex items-center justify-center">
+        <div className="w-7 h-7 border-2 border-[var(--accent)] border-t-transparent rounded-full animate-spin" />
       </div>
     );
   }
 
+  const weightDiff = 100 - totalWeight;
+  const isExactTotal = metrics.length > 0 && totalWeight === 100;
+  const totalStatusColor =
+    metrics.length === 0
+      ? 'text-[var(--text-muted)]'
+      : isExactTotal
+        ? 'text-[var(--accent)]'
+        : totalWeight > 100
+          ? 'text-rose-500'
+          : 'text-amber-500';
+  const progressBarColor = isExactTotal
+    ? 'bg-[var(--accent)]'
+    : totalWeight > 100
+      ? 'bg-rose-500'
+      : 'bg-amber-500';
+
   return (
-    <div className="p-4 md:p-8 max-w-7xl mx-auto space-y-10">
-      <header>
-        <div className="flex items-center gap-3 flex-wrap">
-          <h2 className="text-2xl md:text-3xl font-black text-[var(--header-primary)] tracking-tight">Metrics Engine</h2>
-          <div className="px-3 py-1 bg-[#23A559]/10 text-[#23A559] font-mono text-[10px] font-black rounded-full uppercase tracking-widest border border-[#23A559]/20">
-            System Priority Mode
-          </div>
-        </div>
-        <p className="text-xs md:text-sm text-[var(--text-muted)] mt-2 font-medium opacity-60">
-          Configure study modules and balance their point distribution dynamically.
+    <div className="px-5 py-8 md:px-10 md:py-10 space-y-10">
+      <header className="pb-6 border-b border-[var(--border-subtle)] space-y-1">
+        <h2 className="text-2xl md:text-3xl font-semibold text-[var(--header-primary)] tracking-tight">Metrics</h2>
+        <p className="text-sm text-[var(--text-muted)]">
+          Set each metric weight manually. Changes are only saved once the total equals exactly 100%.
         </p>
       </header>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        
-        {/* Module 1: Add New Metric */}
-        <div className="lg:col-span-4 bg-[var(--bg-secondary)] p-6 rounded-[2rem] border border-[var(--border-subtle)] shadow-2xl space-y-6 group/addbox transition-all hover:border-[#5865F2]/20">
-          <div className="flex items-center gap-4 border-b border-white/5 pb-4">
-            <div className="w-12 h-12 rounded-2xl bg-[#5865F2]/10 flex items-center justify-center text-[#5865F2] group-hover/addbox:scale-110 transition-transform">
-              <Plus className="w-6 h-6" />
-            </div>
-            <div>
-              <h3 className="font-black text-[var(--header-primary)] text-lg">Add Module</h3>
-              <p className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-widest opacity-40">Configure New KPI</p>
-            </div>
-          </div>
+      <div className="grid grid-cols-1 lg:grid-cols-[1fr_1.4fr] gap-12 items-start">
+        {/* Add Metric */}
+        <section className="space-y-6">
+          <h3 className="text-base font-semibold text-[var(--header-primary)]">Add metric</h3>
 
           <form onSubmit={handleAddMetric} className="space-y-6">
             {errorMessage && (
-              <motion.div 
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                className="p-3 bg-[#ED4245]/10 border border-[#ED4245]/20 rounded-xl text-[#ED4245] text-[10px] font-black uppercase tracking-tight flex items-center gap-2"
-              >
-                <Info className="w-3.5 h-3.5" />
+              <div className="text-rose-500 text-xs flex items-center gap-2">
+                <Info className="w-4 h-4 shrink-0" />
                 {errorMessage}
-              </motion.div>
+              </div>
             )}
 
-            <div className="space-y-2">
-              <label className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-[0.2em] block ml-1">Module Identity</label>
-              <div className="relative">
-                <input 
-                  type="text" 
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="e.g. Solve LeetCode"
-                  required
-                  className="w-full bg-[var(--bg-primary)] border border-[var(--border-subtle)] rounded-2xl py-4 px-5 text-sm text-[var(--text-normal)] focus:outline-none focus:ring-2 focus:ring-[#5865F2]/20 focus:border-[#5865F2] transition-all font-bold placeholder:opacity-20"
-                />
-                <Activity className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--text-muted)] opacity-20" />
-              </div>
+            <div className="space-y-1">
+              <label className="text-xs text-[var(--text-muted)] block">Name</label>
+              <input
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="e.g. Problem sets"
+                required
+                className="eco-field"
+              />
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <label className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-[0.2em] block ml-1">Data Type</label>
-                <select 
-                  value={type} 
+            <div className="grid grid-cols-2 gap-6">
+              <div className="space-y-1">
+                <label className="text-xs text-[var(--text-muted)] block">Type</label>
+                <select
+                  value={type}
                   onChange={(e) => handleTypeChange(e.target.value as 'number' | 'boolean')}
-                  className="w-full bg-[var(--bg-primary)] border border-[var(--border-subtle)] rounded-2xl py-3.5 px-4 text-xs text-[var(--text-normal)] focus:outline-none focus:border-[#5865F2] font-black cursor-pointer appearance-none"
+                  className="eco-field cursor-pointer"
                 >
-                  <option value="number">Numeric Track</option>
-                  <option value="boolean">Check Habit</option>
+                  <option value="number" className="bg-[var(--bg-secondary)]">Numeric</option>
+                  <option value="boolean" className="bg-[var(--bg-secondary)]">Check habit</option>
                 </select>
               </div>
 
-              <div className="space-y-2">
-                <label className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-[0.2em] block ml-1">Layout</label>
-                <div className="relative">
-                  <select 
-                    value={displayFormat} 
-                    onChange={(e) => setDisplayFormat(e.target.value as 'heatmap' | 'weekly' | 'consistency')}
-                    disabled={type === 'boolean'}
-                    className="w-full bg-[var(--bg-primary)] border border-[var(--border-subtle)] rounded-2xl py-3.5 px-4 text-xs text-[var(--text-normal)] focus:outline-none focus:border-[#5865F2] font-black appearance-none disabled:opacity-40 cursor-pointer"
-                  >
-                    {type === 'number' ? (
-                      <>
-                        <option value="heatmap">Heatmap</option>
-                        <option value="weekly">Bar Chart</option>
-                      </>
-                    ) : (
-                      <option value="consistency">Daily Tiles</option>
-                    )}
-                  </select>
-                  <ChevronRight className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none opacity-40 w-3 h-3 rotate-90" />
-                </div>
+              <div className="space-y-1">
+                <label className="text-xs text-[var(--text-muted)] block">Display</label>
+                <select
+                  value={displayFormat}
+                  onChange={(e) => setDisplayFormat(e.target.value as 'heatmap' | 'weekly' | 'consistency')}
+                  disabled={type === 'boolean'}
+                  className="eco-field cursor-pointer disabled:opacity-50"
+                >
+                  {type === 'number' ? (
+                    <>
+                      <option value="heatmap" className="bg-[var(--bg-secondary)]">Heatmap</option>
+                      <option value="weekly" className="bg-[var(--bg-secondary)]">Bar chart</option>
+                    </>
+                  ) : (
+                    <option value="consistency" className="bg-[var(--bg-secondary)]">Daily tiles</option>
+                  )}
+                </select>
               </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-xs text-[var(--text-muted)] block">Weight (%)</label>
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step="1"
+                value={newWeight === 0 ? '' : newWeight}
+                onChange={(e) =>
+                  setNewWeight(e.target.value === '' ? 0 : clampWeight(Number(e.target.value)))
+                }
+                placeholder="0"
+                className="eco-field font-mono tabular-nums"
+              />
             </div>
 
             {type === 'number' && (
-              <div className="p-5 bg-[var(--bg-tertiary)]/50 rounded-[1.5rem] border border-[var(--border-subtle)] space-y-4">
-                <div className="flex items-center gap-2 mb-1">
-                  <Target className="w-3.5 h-3.5 text-[#5865F2]" />
-                  <span className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest">Performance Targets</span>
-                </div>
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <label className="text-[9px] font-black text-[var(--text-muted)] uppercase block opacity-50">Base Goal</label>
-                    <input 
-                      type="number" 
-                      value={standard === 0 ? '' : standard} 
-                      onChange={(e) => setStandard(e.target.value === '' ? 0 : Number(e.target.value))} 
-                      placeholder="50"
-                      className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] py-2 pt-2 pr-0 pl-[10px] rounded-xl text-base font-black focus:outline-none focus:border-[#5865F2] transition-colors border border-[var(--border-subtle)]" 
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="text-[9px] font-black text-[var(--text-muted)] uppercase block opacity-50">Elite Level</label>
-                    <input 
-                      type="number" 
-                      value={elite === 0 ? '' : elite} 
-                      onChange={(e) => setElite(e.target.value === '' ? 0 : Number(e.target.value))} 
-                      placeholder="150"
-                      className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] pl-[10px] rounded-xl py-2 text-base font-black focus:outline-none focus:border-[#E31C79] border border-[var(--border-subtle)] transition-colors" 
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <button 
-              type="submit" 
-              disabled={saving} 
-              className="w-full py-4 bg-[#5865F2] text-white rounded-2xl text-[10px] font-black uppercase tracking-[0.25em] shadow-xl hover:brightness-110 active:scale-[0.98] transition-all flex items-center justify-center gap-2 overflow-hidden relative group/btn"
-            >
-              <div className="absolute inset-0 bg-white/10 translate-y-full group-hover/btn:translate-y-0 transition-transform duration-300" />
-              <Zap className="w-3.5 h-3.5 fill-white relative z-10" />
-              <span className="relative z-10">{saving ? 'Deploying...' : 'Deploy Study Metric'}</span>
-            </button>
-          </form>
-        </div>
-
-        {/* Module 2: Priority Sliders (Middle) */}
-        <div className="lg:col-span-8 bg-[var(--bg-secondary)] p-6 rounded-[2rem] border border-[var(--border-subtle)] shadow-2xl flex flex-col">
-          <div className="flex items-center justify-between border-b border-white/5 pb-4 mb-6">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-[#D97706]/10 flex items-center justify-center text-[#D97706]">
-                <SlidersHorizontal className="w-6 h-6" />
-              </div>
-              <div className="space-y-0.5">
-                <h3 className="font-black text-[var(--header-primary)]">Priority Balancing</h3>
-                <p className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-widest opacity-40">Auto-calculated weights (Total: 100%)</p>
-              </div>
-            </div>
-            {metrics.length === 0 && (
-               <button onClick={handleInitializeDefaults} disabled={saving} className="px-4 py-2 bg-[#23A559]/10 text-[#23A559] rounded-xl text-[10px] font-black uppercase tracking-widest border border-[#23A559]/20 hover:bg-[#23A559]/20 transition-all">
-                Load Default Template
-              </button>
-            )}
-          </div>
-
-          <div className="space-y-8 flex-1">
-            {!metrics.some(m => m.id === 'tasks') && metrics.length > 0 && (
-              <div className="p-4 bg-[var(--bg-tertiary)] rounded-2xl border border-dashed border-[#5865F2]/30 flex flex-col items-center justify-center gap-3 text-center">
-                <div className="w-8 h-8 rounded-full bg-[#5865F2]/10 flex items-center justify-center text-[#5865F2]">
-                  <CheckCircle2 className="w-4 h-4" />
+              <div className="grid grid-cols-2 gap-6">
+                <div className="space-y-1">
+                  <label className="text-xs text-[var(--text-muted)] block">Standard goal</label>
+                  <input
+                    type="number"
+                    value={standard === 0 ? '' : standard}
+                    onChange={(e) => setStandard(e.target.value === '' ? 0 : Number(e.target.value))}
+                    placeholder="50"
+                    className="eco-field font-mono tabular-nums"
+                  />
                 </div>
                 <div className="space-y-1">
-                  <p className="text-xs font-black text-[var(--header-primary)] uppercase tracking-tight">Todo System Missing</p>
-                  <p className="text-[10px] text-[var(--text-muted)] font-medium">Add Todo tracking to the point balancing system.</p>
+                  <label className="text-xs text-[var(--text-muted)] block">Elite goal</label>
+                  <input
+                    type="number"
+                    value={elite === 0 ? '' : elite}
+                    onChange={(e) => setElite(e.target.value === '' ? 0 : Number(e.target.value))}
+                    placeholder="150"
+                    className="eco-field font-mono tabular-nums"
+                  />
                 </div>
-                <button 
-                  onClick={async () => {
-                    const activeRoomId = roomId || adminRoomId;
-                    if (!activeRoomId) return;
-                    
-                    const tasksMetric: MetricConfig = {
-                      id: 'tasks',
-                      displayName: 'Todo Targets',
-                      type: 'boolean',
-                      weight: 10,
-                      displayFormat: 'consistency'
-                    };
+              </div>
+            )}
 
-                    const newWeight = 10;
-                    const reductionProportion = (100 - newWeight) / 100;
-                    const updatedMetrics = metrics.map(m => ({
-                      ...m,
-                      weight: Math.round(m.weight * reductionProportion)
-                    }));
-                    updatedMetrics.push(tasksMetric);
-                    
-                    const sum = updatedMetrics.reduce((s, m) => s + m.weight, 0);
-                    updatedMetrics[0].weight += (100 - sum);
+            <div className="space-y-2 pt-1">
+              <button
+                type="submit"
+                disabled={saving}
+                className="eco-btn-soft px-6 py-2.5 text-sm flex items-center gap-2"
+              >
+                <Plus className="w-4 h-4" />
+                Add to draft
+              </button>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Other weights stay unchanged. Click Save changes once total is 100%.
+              </p>
+            </div>
+          </form>
+        </section>
 
-                    setSaving(true);
-                    try {
-                      const docRef = doc(db, 'rooms', activeRoomId, 'config', 'metrics');
-                      await setDoc(docRef, { metrics: updatedMetrics });
-                    } catch (err) {
-                      console.error("Error adding tasks metric:", err);
-                    } finally {
-                      setSaving(false);
-                    }
-                  }}
+        {/* Weights */}
+        <section className="space-y-5">
+          <div className="space-y-3">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h3 className="text-base font-semibold text-[var(--header-primary)]">Point weights</h3>
+                <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                  Manual control — nothing adjusts automatically.
+                </p>
+              </div>
+              <div className="text-right shrink-0">
+                <div className={`text-lg font-semibold font-mono tabular-nums leading-tight ${totalStatusColor}`}>
+                  {totalWeight}%
+                  <span className="text-xs font-normal text-[var(--text-muted)]"> / 100%</span>
+                </div>
+                <p className={`text-[11px] mt-0.5 ${totalStatusColor}`}>
+                  {metrics.length === 0
+                    ? 'No metrics'
+                    : isExactTotal
+                      ? 'Total matches 100%'
+                      : weightDiff > 0
+                        ? `${weightDiff}% remaining`
+                        : `${Math.abs(weightDiff)}% over limit`}
+                </p>
+              </div>
+            </div>
+
+            {metrics.length > 0 && (
+              <div className="w-full h-1 bg-[var(--header-primary)]/[0.08] rounded-full overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-200 rounded-full ${progressBarColor}`}
+                  style={{ width: `${Math.min(100, totalWeight)}%` }}
+                />
+              </div>
+            )}
+
+            {metrics.length === 0 && (
+              <div>
+                <button
+                  onClick={handleInitializeDefaults}
                   disabled={saving}
-                  className="px-4 py-2 bg-[#5865F2]/10 text-[#5865F2] hover:bg-[#5865F2] hover:text-white rounded-xl text-[10px] font-black uppercase tracking-widest transition-all disabled:opacity-50"
+                  className="eco-btn-soft px-4 py-2 text-xs"
                 >
-                  {saving ? 'Adding...' : 'Integrate Now'}
+                  Load defaults
                 </button>
               </div>
             )}
-            {metrics.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center p-12 text-center opacity-40 border-2 border-dashed border-white/5 rounded-3xl">
-                <Activity className="w-12 h-12 mb-4" />
-                <p className="text-sm font-bold">No active tracking modules found.</p>
+          </div>
+
+          {!metrics.some((m) => m.id === 'tasks') && metrics.length > 0 && (
+            <div className="py-4 border-t border-b border-[var(--border-subtle)] flex items-center justify-between gap-4">
+              <div className="flex items-center gap-2.5 text-sm text-[var(--text-normal)]">
+                <CheckCircle2 className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                <span>Todo targets tracking is not included yet.</span>
               </div>
+              <button
+                type="button"
+                onClick={handleIncludeTasksMetric}
+                disabled={saving}
+                className="eco-btn-soft px-3.5 py-1.5 text-xs shrink-0"
+              >
+                Include
+              </button>
+            </div>
+          )}
+
+          <div className="divide-y divide-[var(--border-subtle)] border-t border-b border-[var(--border-subtle)]">
+            {metrics.length === 0 ? (
+              <p className="py-12 text-center text-sm text-[var(--text-muted)]">No active metrics yet.</p>
             ) : (
-              <div className="space-y-8">
-                {metrics.map((m, idx) => (
-                  <div key={m.id} className="space-y-3 group/slider">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-3">
-                        <span className="w-6 h-6 rounded-lg bg-[var(--bg-tertiary)] flex items-center justify-center text-[10px] font-black text-[var(--text-muted)]">{idx + 1}</span>
-                        <span className="text-sm font-black text-[var(--header-primary)] group-hover/slider:text-[#5865F2] transition-colors">{m.displayName}</span>
-                      </div>
-                      <div className="flex items-center gap-3">
-                         <div className="relative group/input">
-                           <input 
-                             type="number"
-                             min="0"
-                             max="100"
-                             value={Math.round(m.weight) === 0 ? '' : Math.round(m.weight)}
-                             onChange={(e) => handleWeightAdjustment(m.id, e.target.value === '' ? 0 : Number(e.target.value))}
-                             className="w-16 bg-[var(--bg-primary)] border border-white/5 rounded-lg py-1 px-2 text-sm font-black text-[#5865F2] tabular-nums focus:outline-none focus:border-[#5865F2]/50 transition-colors text-center appearance-none"
-                           />
-                           <span className="absolute right-1 top-1/2 -translate-y-1/2 text-[10px] font-black text-[#5865F2] opacity-0 group-focus-within/input:opacity-100 transition-opacity">%</span>
-                         </div>
-                         <span className="text-[9px] font-black text-[var(--text-muted)] uppercase opacity-30 mt-1.5">Weight</span>
-                      </div>
+              metrics.map((m) => (
+                <div key={m.id} className="py-5 space-y-3">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <span className="text-[15px] font-medium text-[var(--header-primary)] truncate block">
+                        {m.displayName}
+                      </span>
+                      <span className="text-xs text-[var(--text-muted)] capitalize">
+                        {m.type} · {m.displayFormat}
+                      </span>
                     </div>
-                    
-                    <div className="relative group/range flex items-center gap-4">
-                      <input 
-                        type="range"
+                    <div className="flex items-center gap-2 shrink-0">
+                      <input
+                        type="number"
                         min="0"
                         max="100"
                         step="1"
-                        value={m.weight}
-                        onChange={(e) => handleWeightAdjustment(m.id, Number(e.target.value))}
-                        className="flex-1 h-3 bg-[var(--bg-tertiary)] rounded-full appearance-none cursor-pointer accent-[#5865F2] focus:outline-none overflow-hidden border border-white/5"
+                        value={clampWeight(m.weight) === 0 ? '' : clampWeight(m.weight)}
+                        placeholder="0"
+                        onChange={(e) =>
+                          handleWeightChange(
+                            m.id,
+                            e.target.value === '' ? 0 : Number(e.target.value)
+                          )
+                        }
+                        className="w-14 bg-transparent border-0 border-b border-[var(--border-subtle)] focus:border-[var(--accent)] py-1 text-right text-sm font-mono tabular-nums font-medium text-[var(--accent)] focus:outline-none"
                       />
+                      <span className="text-xs text-[var(--text-muted)]">%</span>
                       {m.id !== 'tasks' && (
-                        <button 
+                        <button
+                          type="button"
                           onClick={() => setMetricToDeleteId(m.id)}
-                          className="p-3 text-[var(--text-muted)] hover:text-[#ED4245] hover:bg-[#ED4245]/10 rounded-2xl transition-all"
+                          className="ml-2 p-1.5 text-[var(--text-muted)] hover:text-rose-500 rounded-full transition-colors cursor-pointer"
+                          aria-label={`Remove ${m.displayName}`}
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
                       )}
                     </div>
                   </div>
-                ))}
-              </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    step="1"
+                    value={clampWeight(m.weight)}
+                    onChange={(e) => handleWeightChange(m.id, Number(e.target.value))}
+                    className="w-full h-1.5 bg-[var(--header-primary)]/[0.08] rounded-full appearance-none cursor-pointer accent-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+              ))
             )}
           </div>
 
           <AnimatePresence>
             {metricToDeleteId && (
-              <motion.div 
-                initial={{ opacity: 0, y: 10 }}
+              <motion.div
+                initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: 10 }}
-                className="mt-8 p-4 bg-[#ED4245]/10 border border-[#ED4245]/20 rounded-2xl flex items-center justify-between"
+                exit={{ opacity: 0, y: 8 }}
+                className="flex items-center justify-between gap-4 py-3 border-b border-rose-500/30"
               >
-                <div className="flex items-center gap-3">
-                  <Info className="w-4 h-4 text-[#ED4245]" />
-                  <span className="text-[10px] font-black uppercase text-[#ED4245]">Confirm module removal? This cannot be undone.</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button onClick={() => handleDeleteMetric(metricToDeleteId)} disabled={saving} className="px-4 py-1.5 bg-[#ED4245] text-white text-[9px] font-black uppercase rounded-lg hover:brightness-110">Confirm</button>
-                  <button onClick={() => setMetricToDeleteId(null)} disabled={saving} className="px-4 py-1.5 bg-white/5 text-[var(--text-muted)] text-[9px] font-black uppercase rounded-lg">Cancel</button>
+                <span className="text-xs text-rose-500">
+                  Remove this metric from draft? Remaining weights will not change.
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteMetric(metricToDeleteId)}
+                    disabled={saving}
+                    className="px-3.5 py-1.5 bg-rose-500 text-white text-xs font-medium rounded-full hover:bg-rose-600 transition-colors cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMetricToDeleteId(null)}
+                    disabled={saving}
+                    className="eco-btn-soft px-3.5 py-1.5 text-xs"
+                  >
+                    Cancel
+                  </button>
                 </div>
               </motion.div>
             )}
           </AnimatePresence>
-        </div>
 
+          {/* Weekly Test */}
+          <div className="pt-6 border-t border-[var(--border-subtle)] space-y-5">
+            <div className="flex items-start justify-between gap-4">
+              <div className="space-y-1 min-w-0">
+                <div className="flex items-center gap-2">
+                  <Calendar className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                  <h3 className="text-base font-semibold text-[var(--header-primary)]">
+                    Weekly test
+                  </h3>
+                </div>
+                <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                  Show a test marks input every{' '}
+                  <span className="font-medium text-[var(--header-primary)]">{selectedTestDayName}</span>{' '}
+                  for this room. Your test points stay fixed and all other metrics automatically scale to total 100 on {selectedTestDayName}s.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={weeklyTest.enabled}
+                aria-label="Enable weekly test"
+                onClick={() => {
+                  setSaveError('');
+                  setSaveSuccess(false);
+                  setWeeklyTest((prev) => ({ ...prev, enabled: !prev.enabled }));
+                }}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                  weeklyTest.enabled ? 'bg-[var(--accent)]' : 'bg-[var(--header-primary)]/[0.14]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                    weeklyTest.enabled ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {weeklyTest.enabled && (
+              <div className="space-y-5 pl-0 sm:pl-6">
+                {/* Test Day Picker */}
+                <div className="space-y-2.5">
+                  <span className="text-sm font-medium text-[var(--header-primary)] block">
+                    Test day
+                  </span>
+                  <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Weekly test day">
+                    {WEEK_DAYS.map((day) => {
+                      const isSelected = clampDayOfWeek(weeklyTest.dayOfWeek) === day.value;
+                      return (
+                        <button
+                          key={day.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={isSelected}
+                          onClick={() => {
+                            setSaveError('');
+                            setSaveSuccess(false);
+                            setWeeklyTest((prev) => ({ ...prev, dayOfWeek: day.value }));
+                          }}
+                          className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'bg-[var(--accent)] text-[var(--accent-text-on)]'
+                              : 'bg-[var(--header-primary)]/[0.06] text-[var(--text-normal)] hover:bg-[var(--header-primary)]/[0.12] hover:text-[var(--header-primary)]'
+                          }`}
+                        >
+                          {day.short}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Test Weight */}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-4">
+                    <label
+                      htmlFor="weekly-test-weight"
+                      className="text-sm font-medium text-[var(--header-primary)]"
+                    >
+                      {selectedTestDayName} test points
+                    </label>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <input
+                        id="weekly-test-weight"
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="1"
+                        value={clampTestWeight(weeklyTest.weight) === 0 ? '' : clampTestWeight(weeklyTest.weight)}
+                        placeholder="0"
+                        onChange={(e) => {
+                          setSaveError('');
+                          setSaveSuccess(false);
+                          const val = e.target.value === '' ? 0 : clampTestWeight(Number(e.target.value));
+                          setWeeklyTest((prev) => ({ ...prev, weight: val }));
+                        }}
+                        className="w-14 bg-transparent border-0 border-b border-[var(--border-subtle)] focus:border-[var(--accent)] py-1 text-right text-sm font-mono tabular-nums font-medium text-[var(--accent)] focus:outline-none"
+                      />
+                      <span className="text-xs text-[var(--text-muted)]">pts</span>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    step="1"
+                    value={clampTestWeight(weeklyTest.weight)}
+                    onChange={(e) => {
+                      setSaveError('');
+                      setSaveSuccess(false);
+                      setWeeklyTest((prev) => ({
+                        ...prev,
+                        weight: clampTestWeight(Number(e.target.value)),
+                      }));
+                    }}
+                    className="w-full h-1.5 bg-[var(--header-primary)]/[0.08] rounded-full appearance-none cursor-pointer accent-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+
+                {/* Live 100-point breakdown */}
+                <div className="space-y-2.5 pt-2 border-t border-[var(--border-subtle)]/70">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-[var(--text-muted)]">
+                      {selectedTestDayName} split preview
+                    </span>
+                    <span className="font-mono tabular-nums text-[var(--accent)] font-medium">
+                      {testDayPreview.testWeight +
+                        metrics.reduce(
+                          (sum, m) => sum + (testDayPreview.metricWeights[m.id] ?? 0),
+                          0
+                        )}{' '}
+                      / 100 pts
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-xs">
+                    <div className="flex items-center justify-between py-1 border-b border-[var(--border-subtle)]/50">
+                      <span className="text-[var(--accent)] font-medium">
+                        {selectedTestDayName} Test
+                      </span>
+                      <span className="font-mono tabular-nums text-[var(--accent)] font-semibold">
+                        {testDayPreview.testWeight} pts
+                      </span>
+                    </div>
+                    {metrics.map((m) => (
+                      <div
+                        key={m.id}
+                        className="flex items-center justify-between py-1 border-b border-[var(--border-subtle)]/50"
+                      >
+                        <span className="text-[var(--text-normal)] truncate pr-2">{m.displayName}</span>
+                        <span className="font-mono tabular-nums text-[var(--header-primary)] shrink-0">
+                          {testDayPreview.metricWeights[m.id] ?? 0} pts
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Explicit Save Bar */}
+          <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="text-xs min-h-[18px]">
+              {saveError ? (
+                <span className="text-rose-500 flex items-center gap-1.5">
+                  <Info className="w-3.5 h-3.5 shrink-0" />
+                  {saveError}
+                </span>
+              ) : saveSuccess ? (
+                <span className="text-[var(--accent)] flex items-center gap-1.5 font-medium">
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  Saved
+                </span>
+              ) : hasUnsavedChanges && !isExactTotal ? (
+                <span className={totalWeight > 100 ? 'text-rose-500' : 'text-amber-500'}>
+                  Total must equal 100% to save ({totalWeight}% now).
+                </span>
+              ) : hasUnsavedChanges ? (
+                <span className="text-[var(--text-muted)]">Unsaved changes ready to save.</span>
+              ) : (
+                <span className="text-[var(--text-muted)]">All changes saved.</span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2.5 shrink-0">
+              {hasUnsavedChanges && (
+                <button
+                  type="button"
+                  onClick={handleResetDraft}
+                  disabled={saving}
+                  className="eco-btn-soft px-4 py-2 text-xs flex items-center gap-1.5"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Reset
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSaveChanges}
+                disabled={saving || !hasUnsavedChanges || !isExactTotal}
+                className="eco-btn-primary px-5 py-2 text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                {saving ? 'Saving...' : 'Save changes'}
+              </button>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
   );
