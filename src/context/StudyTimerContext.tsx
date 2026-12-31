@@ -1,12 +1,11 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { format, isToday, startOfDay } from 'date-fns';
-import { getTodayScoringCounts } from '../lib/todos';
-import { collection, doc, getDoc, getDocs, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
+import { format } from 'date-fns';
+import { collection, doc, onSnapshot } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { useAuth } from './AuthContext';
 import { timerAlarm } from '../lib/timerAudio';
-import { calculateDailyScore, parseWeeklyTestConfig } from '../lib/weekly-test';
+import { updateDailyScore } from '../lib/daily-score';
 
 export interface StudySessionLog {
   id: string;
@@ -37,6 +36,7 @@ interface StudyTimerContextType {
   isRinging: boolean;
   isSaving: boolean;
   sessionLabel: string;
+  todayDateStr: string;
   todayStudySeconds: number; // Committed in Firestore for today
   liveTodayStudySeconds: number; // Committed + active unlogged seconds
   todaySessions: StudySessionLog[];
@@ -55,13 +55,6 @@ interface StudyTimerContextType {
 const DEFAULT_DURATION_SECONDS = 15 * 60; // 15 minutes default
 const MIN_MINUTES = 1;
 const MAX_MINUTES = 240;
-
-const DEFAULT_METRICS = [
-  { id: 'tasks', displayName: 'Todo Targets', type: 'boolean', weight: 40, displayFormat: 'consistency' },
-  { id: 'flashcardsRevision', displayName: 'Flashcards', type: 'number', weight: 20, displayFormat: 'heatmap', standard: 70, elite: 150 },
-  { id: 'practiceQuestions', displayName: 'Practice Qs', type: 'number', weight: 20, displayFormat: 'heatmap', standard: 50, elite: 150 },
-  { id: 'studyHours', displayName: 'Study Hours', type: 'number', weight: 20, displayFormat: 'weekly', standard: 7, elite: 13 }
-];
 
 const StudyTimerContext = createContext<StudyTimerContextType | undefined>(undefined);
 
@@ -104,25 +97,6 @@ function createInitialState(dateStr: string): PersistedTimerState {
     sessionLabel: '',
     dateStr,
   };
-}
-
-function calculatePointsForRoom(
-  metrics: any[],
-  weeklyTest: ReturnType<typeof parseWeeklyTestConfig>,
-  statsRecord: Record<string, any>,
-  tasksCompleted: number,
-  tasksTotal: number,
-  dateObj: Date
-) {
-  const { total, breakdown } = calculateDailyScore({
-    metrics,
-    weeklyTest,
-    statsRecord,
-    tasksCompleted,
-    tasksTotal,
-    dateObj,
-  });
-  return { total, breakdown };
 }
 
 export const StudyTimerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -288,6 +262,53 @@ export const StudyTimerProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     };
   }, [uid, roomId, todayStr]);
 
+  // Scores are independent of the timer running state and the currently open screen.
+  useEffect(() => {
+    if (!uid || !roomId || isImpersonating) return;
+    let closed = false;
+    let running = false;
+    let dirty = false;
+    const refresh = async () => {
+      if (closed) return;
+      dirty = true;
+      if (running) return;
+      running = true;
+      try {
+        while (dirty && !closed) {
+          dirty = false;
+          await updateDailyScore({ uid, roomId, date: todayStr, ...profileCacheRef.current });
+        }
+      } catch (err) {
+        console.warn('[DailyScore] Failed to synchronize daily score:', err);
+      } finally {
+        running = false;
+        if (dirty && !closed) void refresh();
+      }
+    };
+    // Wait for confirmed data, not incomplete cached snapshots or unacknowledged timestamps.
+    const onConfirmed = (snap: { metadata: { fromCache: boolean; hasPendingWrites: boolean } }) => {
+      if (!snap.metadata.fromCache && !snap.metadata.hasPendingWrites) void refresh();
+    };
+    const onError = (err: unknown) => console.warn('[DailyScore] Listener failed:', err);
+    const options = { includeMetadataChanges: true };
+    const unsubscribers = [
+      onSnapshot(collection(db, 'rooms', roomId, 'users', uid, 'todos'), options, onConfirmed, onError),
+      onSnapshot(doc(db, 'rooms', roomId, 'config', 'metrics'), options, onConfirmed, onError),
+      onSnapshot(doc(db, 'rooms', roomId, 'users', uid, 'dailyStats', todayStr), options, onConfirmed, onError),
+    ];
+    return () => { closed = true; unsubscribers.forEach(unsubscribe => unsubscribe()); };
+  }, [uid, roomId, todayStr, isImpersonating]);
+
+  useEffect(() => {
+    const updateDay = () => setTodayStr(format(new Date(), 'yyyy-MM-dd'));
+    const interval = setInterval(updateDay, 15000);
+    document.addEventListener('visibilitychange', updateDay);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', updateDay);
+    };
+  }, []);
+
   // Commit unlogged elapsed seconds to Firestore (dailyStats + globalDailyStats)
   const commitStudySeconds = useCallback(
     async (deltaSecondsRaw: number, reason: 'completed' | 'paused' | 'saved', label: string) => {
@@ -303,76 +324,12 @@ export const StudyTimerProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const dateStr = format(dateObj, 'yyyy-MM-dd');
 
       try {
-        const statsRef = doc(db, 'rooms', roomId, 'users', uid, 'dailyStats', dateStr);
-        const globalRef = doc(db, 'rooms', roomId, 'globalDailyStats', `${uid}_${dateStr}`);
-        const metricsRef = doc(db, 'rooms', roomId, 'config', 'metrics');
-        const todosCol = collection(db, 'rooms', roomId, 'users', uid, 'todos');
-
-        const [statsSnap, metricsSnap, todosSnap] = await Promise.all([
-          getDoc(statsRef),
-          getDoc(metricsRef),
-          getDocs(todosCol),
-        ]);
-
-        const existingStats: Record<string, any> = statsSnap.exists() ? statsSnap.data() : {};
-        const metricsDocData = metricsSnap.exists() ? metricsSnap.data() : undefined;
-        const metricsList: any[] =
-          metricsDocData && Array.isArray(metricsDocData.metrics)
-            ? metricsDocData.metrics
-            : DEFAULT_METRICS;
-        const weeklyTestConfig = parseWeeklyTestConfig(metricsDocData);
-
-        // Score ONLY tasks assigned today (carried-over pending tasks from previous days never grant points)
-        const allTodos = todosSnap.docs.map((d) => d.data());
-        const { completed: tasksCompleted, total: tasksTotal } = getTodayScoringCounts(allTodos, dateObj);
-
-        const prevSeconds =
-          typeof existingStats.studySeconds === 'number' && Number.isFinite(existingStats.studySeconds)
-            ? Math.max(0, Math.round(existingStats.studySeconds))
-            : Math.max(0, Math.round((parseFloat(existingStats.studyHours?.toString() || '0') || 0) * 3600));
-
-        const newTotalSeconds = prevSeconds + deltaSeconds;
-        const newStudyHours = Number((newTotalSeconds / 3600).toFixed(4));
-
-        const updatedRecord: Record<string, any> = {
-          ...existingStats,
-          flashcardsRevision: parseInt(existingStats.flashcardsRevision?.toString() || '0') || 0,
-          practiceQuestions: parseInt(existingStats.practiceQuestions?.toString() || '0') || 0,
-          studySeconds: newTotalSeconds,
-          studyHours: newStudyHours,
-          tasksCompleted,
-          tasksTotal,
-          date: dateStr,
-          userId: uid,
-          userDisplayName:
-            existingStats.userDisplayName ||
-            profileCacheRef.current.displayName ||
-            effectiveUser?.displayName ||
-            'Student',
-          userPhotoURL:
-            existingStats.userPhotoURL ||
-            profileCacheRef.current.photoURL ||
-            effectiveUser?.photoURL ||
-            null,
-          updatedAt: serverTimestamp(),
-        };
-
-        // Strip invalid Sunday test marks so Firestore rules always accept the write
-        if ('testMaxMarks' in updatedRecord && (updatedRecord.testMaxMarks === null || updatedRecord.testMaxMarks === '' || Number.isNaN(Number(updatedRecord.testMaxMarks)))) {
-          delete updatedRecord.testMaxMarks;
-        }
-        if ('testObtainedMarks' in updatedRecord && (updatedRecord.testObtainedMarks === null || updatedRecord.testObtainedMarks === '' || Number.isNaN(Number(updatedRecord.testObtainedMarks)))) {
-          delete updatedRecord.testObtainedMarks;
-        }
-
-        const scoreData = calculatePointsForRoom(metricsList, weeklyTestConfig, updatedRecord, tasksCompleted, tasksTotal, dateObj);
-        updatedRecord.dailyPointScore = scoreData.total;
-        updatedRecord.scoreBreakdown = scoreData.breakdown;
-
-        await Promise.all([
-          setDoc(statsRef, updatedRecord, { merge: true }),
-          setDoc(globalRef, updatedRecord, { merge: true }),
-        ]);
+        const updatedRecord = await updateDailyScore({
+          uid, roomId, date: dateStr,
+          displayName: profileCacheRef.current.displayName || effectiveUser?.displayName,
+          photoURL: profileCacheRef.current.photoURL || effectiveUser?.photoURL,
+        }, {}, deltaSeconds);
+        const newTotalSeconds = Number(updatedRecord.studySeconds) || 0;
 
         setTodayStudySeconds(newTotalSeconds);
         appendSessionLog({
@@ -675,6 +632,7 @@ export const StudyTimerProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         isRinging,
         isSaving,
         sessionLabel: state.sessionLabel,
+        todayDateStr: todayStr,
         todayStudySeconds,
         liveTodayStudySeconds,
         todaySessions,

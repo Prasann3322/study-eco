@@ -73,6 +73,7 @@ export default function StudyTimerPage({
     isSaving,
     sessionLabel,
     liveTodayStudySeconds,
+    todayDateStr,
     isMuted,
     setDurationMinutes,
     setSessionLabel,
@@ -104,7 +105,7 @@ export default function StudyTimerPage({
 
   useEffect(() => {
     if (!user || !roomId) return;
-    const todayStr = format(new Date(), 'yyyy-MM-dd');
+    const todayStr = todayDateStr;
 
     const unsubStats = onSnapshot(
       doc(db, 'rooms', roomId, 'users', user.uid, 'dailyStats', todayStr),
@@ -151,7 +152,7 @@ export default function StudyTimerPage({
       unsubGlobal();
       unsubTodos();
     };
-  }, [user?.uid, roomId]);
+  }, [user?.uid, roomId, todayDateStr]);
 
   const targetMinutes = Math.round(durationSeconds / 60);
   const canAdjustDuration = !isRunning;

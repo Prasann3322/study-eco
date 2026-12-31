@@ -5,6 +5,8 @@ import { soundService, SOUNDS } from '../../lib/audio';
 import { doc, onSnapshot, updateDoc, setDoc, serverTimestamp, collection, addDoc, deleteDoc, query, orderBy, getDocs } from 'firebase/firestore';
 import { uploadToImgBB } from '../../lib/upload-service';
 import { signOutStudyEco } from '../../lib/sign-out';
+import { DEFAULT_SCORE_METRICS } from '../../lib/daily-score';
+import { useDailyScoreEditor } from '../../lib/use-daily-score-editor';
 import {
   DEFAULT_WEEKLY_TEST_CONFIG,
   WeeklyTestConfig,
@@ -153,7 +155,6 @@ export default function ProfilePage() {
     isRunning: isTimerRunning,
     remainingSeconds: timerRemainingSeconds,
     liveTodayStudySeconds,
-    todayStudySeconds,
     startTimer,
     pauseTimer,
   } = useStudyTimer();
@@ -197,23 +198,28 @@ export default function ProfilePage() {
 
   const [metrics, setMetrics] = useState<any[]>([]);
   const [weeklyTest, setWeeklyTest] = useState<WeeklyTestConfig>({ ...DEFAULT_WEEKLY_TEST_CONFIG });
-  const [statsRecord, setStatsRecord] = useState<Record<string, any>>({});
-  const [testMaxMarks, setTestMaxMarks] = useState<number | string>('');
-  const [testObtainedMarks, setTestObtainedMarks] = useState<number | string>('');
   const [showAllTestRecords, setShowAllTestRecords] = useState(false);
   const [selectedTestDate, setSelectedTestDate] = useState<string | null>(null);
   const [allDailyStats, setAllDailyStats] = useState<any[]>([]);
   const [isSavingStats, setIsSavingStats] = useState(false);
-  const [isBackgroundSaving, setIsBackgroundSaving] = useState(false);
   const [currentDayStr, setCurrentDayStr] = useState(format(new Date(), 'yyyy-MM-dd'));
   const [currentDate, setCurrentDate] = useState(new Date());
 
-  const DEFAULT_METRICS = [
-    { id: 'tasks', displayName: 'Todo Targets', type: 'boolean', weight: 40, displayFormat: 'consistency' },
-    { id: 'flashcardsRevision', displayName: 'Flashcards', type: 'number', weight: 20, standard: 70, elite: 150, displayFormat: 'heatmap' },
-    { id: 'practiceQuestions', displayName: 'Practice Qs', type: 'number', weight: 20, standard: 50, elite: 150, displayFormat: 'heatmap' },
-    { id: 'studyHours', displayName: 'Study Hours', type: 'number', weight: 20, standard: 7, elite: 13, displayFormat: 'weekly' }
-  ];
+  const { statsRecord, changeMetric, saveNow } = useDailyScoreEditor(
+    user && roomId ? { uid: user.uid, roomId, date: currentDayStr, displayName: profile?.displayName || user.displayName, photoURL: profile?.photoURL || user.photoURL } : null,
+    isImpersonating
+  );
+  const testMaxMarks = statsRecord.testMaxMarks ?? '';
+  const testObtainedMarks = statsRecord.testObtainedMarks ?? '';
+  const editMetric = (field: string, value: number | boolean) => {
+    setError(null);
+    void changeMetric(field, value).catch(err => {
+      console.error('Failed to save metric:', err);
+      setError('Could not save record. Check your connection and try again.');
+    });
+  };
+
+  const DEFAULT_METRICS = DEFAULT_SCORE_METRICS;
   const [metricStreaks, setMetricStreaks] = useState<Record<string, { current: number, highest: number }>>({});
   const [selectedBarDate, setSelectedBarDate] = useState<string | null>(null);
 
@@ -437,17 +443,7 @@ export default function ProfilePage() {
 
   const currentScore = calculatePoints();
 
-  // Auto-sync TODO progress to DB
-  useEffect(() => {
-    if (!user || isImpersonating) return;
 
-    // We only auto-sync when the primary completion metrics change
-    const timer = setTimeout(() => {
-      handleSaveStats(true); // silent = true
-    }, 1500); // 1.5 second debounce
-
-    return () => clearTimeout(timer);
-  }, [strictlyTodayCompleted, strictlyTodayTotal, user, testMaxMarks, testObtainedMarks]);
 
   const getPerformanceLevel = (score: number) => {
     if (score < 40) return { label: 'Novice', color: 'var(--text-muted)', next: 'Standard @ 70' };
@@ -585,22 +581,6 @@ export default function ProfilePage() {
       }
     );
 
-    const statsDocRef = doc(db, 'rooms', roomId, 'users', user.uid, 'dailyStats', currentDayStr);
-    const unsubTodayStats = onSnapshot(statsDocRef, (snap) => {
-      if (snap.exists()) {
-        const data = snap.data();
-        setStatsRecord(data);
-        setTestMaxMarks(data.testMaxMarks !== undefined ? data.testMaxMarks : '');
-        setTestObtainedMarks(data.testObtainedMarks !== undefined ? data.testObtainedMarks : '');
-      } else {
-        setStatsRecord({});
-        setTestMaxMarks('');
-        setTestObtainedMarks('');
-      }
-    }, (err) => {
-      console.warn('[ProfilePage] Error subscribing to todayDailyStats:', err);
-    });
-
     // Fetch All Daily Stats for Heatmap
     const allStatsQuery = collection(db, 'rooms', roomId, 'users', user.uid, 'dailyStats');
     const unsubscribeAllStats = onSnapshot(allStatsQuery, (snapshot) => {
@@ -619,7 +599,6 @@ export default function ProfilePage() {
       unsubscribeAllStats();
       unsubMetrics();
       unsubSafety();
-      unsubTodayStats();
     };
   }, [user, navigate, currentDayStr, roomId]);
 
@@ -837,86 +816,13 @@ export default function ProfilePage() {
     }
   };
 
-  const handleSaveStats = async (
-    silent = false, 
-    customStats = statsRecord,
-    customTestMax = testMaxMarks,
-    customTestObtained = testObtainedMarks
-  ) => {
+  const handleSaveStats = async () => {
     if (!user || isImpersonating) return;
-    if (!silent) setIsSavingStats(true);
-    else setIsBackgroundSaving(true);
+    setIsSavingStats(true);
     setError(null);
-
-    const scoreData = calculatePoints(customStats, strictlyTodayCompleted, strictlyTodayTotal, customTestMax, customTestObtained);
-    const isWeeklyTestActive = isWeeklyTestDay(weeklyTest, currentDate);
-
-    const flashcardsVal = parseInt(customStats.flashcardsRevision?.toString() || '0') || 0;
-    const practiceVal = parseInt(customStats.practiceQuestions?.toString() || '0') || 0;
-    const storedSeconds =
-      typeof customStats.studySeconds === 'number' && Number.isFinite(customStats.studySeconds)
-        ? Math.max(customStats.studySeconds, todayStudySeconds)
-        : Math.max(
-            Math.round((parseFloat(customStats.studyHours?.toString() || '0') || 0) * 3600),
-            todayStudySeconds
-          );
-    const studyVal = Number((storedSeconds / 3600).toFixed(4));
-
-    const statsData = {
-      ...customStats,
-      flashcardsRevision: flashcardsVal,
-      practiceQuestions: practiceVal,
-      studySeconds: storedSeconds,
-      studyHours: studyVal,
-      ...(isWeeklyTestActive && customTestMax !== undefined && customTestMax !== null && customTestMax !== '' && {
-        testMaxMarks: Math.max(0, parseFloat(customTestMax.toString()) || 0),
-      }),
-      ...(isWeeklyTestActive && customTestObtained !== undefined && customTestObtained !== null && customTestObtained !== '' && {
-        testObtainedMarks: Math.max(0, parseFloat(customTestObtained.toString()) || 0),
-      }),
-      dailyPointScore: scoreData.total,
-      scoreBreakdown: scoreData.breakdown,
-      tasksCompleted: strictlyTodayCompleted,
-      tasksTotal: strictlyTodayTotal,
-      updatedAt: serverTimestamp(),
-      date: currentDayStr,
-      userDisplayName: profile?.displayName || user.displayName || 'Unknown User',
-      userPhotoURL: profile?.photoURL || user.photoURL || null,
-      userId: user.uid
-    };
-
-    const path = roomId 
-      ? `rooms/${roomId}/users/${user.uid}/dailyStats/${currentDayStr}`
-      : `users/${user.uid}/dailyStats/${currentDayStr}`;
-    const globalPath = roomId
-      ? `rooms/${roomId}/globalDailyStats/${user.uid}_${currentDayStr}`
-      : `globalDailyStats/${user.uid}_${currentDayStr}`;
-    
     try {
-      // Execute writes sequentially to isolate errors if one fails
-      console.log(`[STATS] ${silent ? 'Auto-syncing' : 'Saving'} user record to: ${path}`);
-      try {
-        await setDoc(doc(db, path), statsData);
-      } catch (err) {
-        if (!silent) {
-          handleFirebaseError(err, OperationType.WRITE, path);
-        } else {
-          console.warn(`[STATS] Silent save error for ${path}:`, err);
-        }
-      }
-      
-      console.log(`[STATS] ${silent ? 'Auto-syncing' : 'Syncing'} global record to: ${globalPath}`);
-      try {
-        await setDoc(doc(db, globalPath), statsData);
-      } catch (err) {
-        if (!silent) {
-          handleFirebaseError(err, OperationType.WRITE, globalPath);
-        } else {
-          console.warn(`[STATS] Silent save error for ${globalPath}:`, err);
-        }
-      }
-      
-      if (!silent) {
+      await saveNow();
+      {
         const successMsg = document.createElement('div');
         successMsg.className = 'fixed top-5 right-5 bg-[var(--accent)] text-[var(--accent-text-on)] px-5 py-2.5 rounded-full z-[100] text-sm font-medium animate-in fade-in slide-in-from-top-4 duration-300';
         successMsg.textContent = 'Record saved';
@@ -929,12 +835,9 @@ export default function ProfilePage() {
 
     } catch (err: any) {
       console.error("[STATS_SAVE_ERROR]", err);
-      if (!silent) {
-        setError("Failed to save record. Check connection or permissions.");
-      }
+      setError("Failed to save record. Check connection or permissions.");
     } finally {
       setIsSavingStats(false);
-      setIsBackgroundSaving(false);
     }
   };
 
@@ -1708,7 +1611,7 @@ export default function ProfilePage() {
                     </div>
 
                     <p className="text-xs text-[var(--text-muted)] pt-4 border-t border-[var(--border-subtle)] leading-relaxed">
-                      Save your daily record to update your standing on the room leaderboard.
+                      Your daily record and room ranking update automatically.
                     </p>
                   </div>
                 </div>
@@ -1770,7 +1673,8 @@ export default function ProfilePage() {
                             type="number"
                             min="1"
                             value={testMaxMarks !== undefined && testMaxMarks !== 0 && testMaxMarks !== '0' ? testMaxMarks : ''}
-                            onChange={(e) => setTestMaxMarks(e.target.value === '' ? '' : Number(e.target.value))}
+                            onChange={(e) => editMetric('testMaxMarks', e.target.value === '' ? 0 : Number(e.target.value))}
+                            disabled={isImpersonating}
                             placeholder="100"
                             className="eco-field font-mono tabular-nums"
                           />
@@ -1781,7 +1685,8 @@ export default function ProfilePage() {
                             type="number"
                             min="0"
                             value={testObtainedMarks !== undefined && testObtainedMarks !== 0 && testObtainedMarks !== '0' ? testObtainedMarks : ''}
-                            onChange={(e) => setTestObtainedMarks(e.target.value === '' ? '' : Number(e.target.value))}
+                            onChange={(e) => editMetric('testObtainedMarks', e.target.value === '' ? 0 : Number(e.target.value))}
+                            disabled={isImpersonating}
                             placeholder="85"
                             className="eco-field font-mono tabular-nums"
                           />
@@ -1827,9 +1732,8 @@ export default function ProfilePage() {
                               type="button"
                               role="checkbox"
                               aria-checked={isBoolDone}
-                              onClick={() => {
-                                setStatsRecord({ ...statsRecord, [m.id]: !isBoolDone });
-                              }}
+                              onClick={() => editMetric(m.id, !isBoolDone)}
+                              disabled={isImpersonating}
                               className={`w-full flex items-center gap-3 py-2.5 px-3 rounded-xl border text-left transition-colors cursor-pointer ${
                                 isBoolDone
                                   ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)]'
@@ -1862,10 +1766,8 @@ export default function ProfilePage() {
                                 min="0"
                                 step="1"
                                 value={val !== undefined && val !== 0 && val !== '0' ? val : ''}
-                                onChange={(e) => {
-                                  const valInput = e.target.value;
-                                  setStatsRecord({ ...statsRecord, [m.id]: valInput === '' ? 0 : Number(valInput) });
-                                }}
+                                onChange={(e) => editMetric(m.id, e.target.value === '' ? 0 : Number(e.target.value))}
+                                disabled={isImpersonating}
                                 placeholder="0"
                                 className="eco-field font-mono tabular-nums"
                               />

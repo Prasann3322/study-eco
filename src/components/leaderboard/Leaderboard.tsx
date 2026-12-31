@@ -5,7 +5,6 @@ import {
   query,
   where,
   onSnapshot,
-  getDocs,
   limit,
   Timestamp,
   orderBy,
@@ -75,6 +74,7 @@ export default function Leaderboard({ onClose }: { onClose?: () => void }) {
   const [globalUsers, setGlobalUsers] = useState<any[]>([]);
   const [globalLoading, setGlobalLoading] = useState(false);
   const [globalLoadedOnce, setGlobalLoadedOnce] = useState(false);
+  const [globalRefresh, setGlobalRefresh] = useState(0);
   const [globalError, setGlobalError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<TimeTab>('daily');
@@ -135,76 +135,72 @@ export default function Leaderboard({ onClose }: { onClose?: () => void }) {
     };
   }, [roomId]);
 
-  // One-shot cross-room fetch for all users across the entire application
-  const fetchGlobalLeaderboard = useCallback(async () => {
-    setGlobalLoading(true);
-    setGlobalError(null);
-    try {
-      const usersSnap = await getDocs(query(collection(db, 'users'), limit(500)));
-      const allAppUsers = usersSnap.docs
-        .map((d) => ({ uid: d.id, ...d.data() }) as any)
-        .filter(isRankedMember);
-
-      setGlobalUsers(allAppUsers);
-
-      // Collect every unique roomId across all users (plus 'global' and current roomId)
-      const roomIdSet = new Set<string>(['global']);
-      if (roomId) roomIdSet.add(roomId);
-      allAppUsers.forEach((u) => {
-        const rid = typeof u.roomId === 'string' && u.roomId.trim() ? u.roomId.trim() : 'global';
-        roomIdSet.add(rid);
-      });
-
-      const roomIds = Array.from(roomIdSet);
-      const statRequests: Promise<StatDoc[]>[] = roomIds.map(async (rid) => {
-        const snap = await getDocs(
-          query(collection(db, 'rooms', rid, 'globalDailyStats'), orderBy('date', 'desc'), limit(1000))
-        );
-        return snap.docs.map((d) => ({ id: d.id, ...d.data() })) as StatDoc[];
-      });
-
-      // Also read top-level fallback collection for legacy users without a roomId
-      statRequests.push(
-        (async () => {
-          const snap = await getDocs(
-            query(collection(db, 'globalDailyStats'), orderBy('date', 'desc'), limit(1000))
-          );
-          return snap.docs.map((d) => ({ id: d.id, ...d.data() })) as StatDoc[];
-        })()
-      );
-
-      const results = await Promise.allSettled(statRequests);
-      const combined: StatDoc[] = [];
-      let succeededCount = 0;
-
-      results.forEach((res) => {
-        if (res.status === 'fulfilled') {
-          succeededCount += 1;
-          combined.push(...res.value);
-        } else {
-          console.warn('[Leaderboard] Global room stats fetch skipped:', res.reason);
-        }
-      });
-
-      if (succeededCount === 0 && results.length > 0) {
-        setGlobalError('Unable to load global rankings right now. Please try again.');
-      } else {
-        setGlobalStats(combined);
-      }
-      setGlobalLoadedOnce(true);
-    } catch (err) {
-      console.error('[Leaderboard] Global leaderboard fetch error:', err);
-      setGlobalError('Unable to load global rankings right now. Please try again.');
-    } finally {
-      setGlobalLoading(false);
-    }
-  }, [roomId]);
-
+  // Subscribe only while the global view is open; retain existing query limits.
+  const fetchGlobalLeaderboard = useCallback(() => setGlobalRefresh(n => n + 1), []);
   useEffect(() => {
-    if (scope === 'global' && !globalLoadedOnce && !globalLoading) {
-      fetchGlobalLeaderboard();
-    }
-  }, [scope, globalLoadedOnce, globalLoading, fetchGlobalLeaderboard]);
+    if (scope !== 'global') return;
+    let closed = false;
+    let generation = 0;
+    let roomKey = '';
+    let roomUnsubs: Array<() => void> = [];
+    setGlobalLoading(true);
+    setGlobalLoadedOnce(false);
+    setGlobalError(null);
+    const unsubscribeUsers = onSnapshot(query(collection(db, 'users'), limit(500)), snap => {
+      if (closed) return;
+      const members = snap.docs.map(d => ({ uid: d.id, ...d.data() }) as any).filter(isRankedMember);
+      setGlobalUsers(members);
+      const ids = new Set<string>(['global']);
+      if (roomId) ids.add(roomId);
+      members.forEach(u => ids.add(typeof u.roomId === 'string' && u.roomId.trim() ? u.roomId.trim() : 'global'));
+      const roomIds = [...ids].sort();
+      const nextKey = JSON.stringify(roomIds);
+      if (nextKey === roomKey) return;
+      roomKey = nextKey;
+      roomUnsubs.forEach(unsub => unsub());
+      const version = ++generation;
+      const results = new Map<string, StatDoc[]>();
+      const failed = new Set<string>();
+      const paths = roomIds.map(id => ['rooms', id, 'globalDailyStats']);
+      paths.push(['globalDailyStats']); // legacy records
+      setGlobalLoading(true);
+      setGlobalLoadedOnce(false);
+      const publish = () => {
+        if (closed || generation !== version || results.size + failed.size < paths.length) return;
+        setGlobalStats([...results.values()].flat());
+        setGlobalError(results.size === 0 ? 'Unable to load global rankings right now. Please try again.' : null);
+        setGlobalLoading(false);
+        setGlobalLoadedOnce(true);
+      };
+      roomUnsubs = paths.map(path => {
+        const pathKey = path.join('/');
+        const q = query(collection(db, pathKey), orderBy('date', 'desc'), limit(1000));
+        return onSnapshot(q, snapshot => {
+          if (closed || generation !== version) return;
+          failed.delete(pathKey);
+          results.set(pathKey, snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as StatDoc[]);
+          publish();
+        }, err => {
+          if (closed || generation !== version) return;
+          console.warn('[Leaderboard] Global room subscription failed:', err);
+          results.delete(pathKey);
+          failed.add(pathKey);
+          publish();
+        });
+      });
+    }, err => {
+      if (closed) return;
+      console.warn('[Leaderboard] Global users subscription failed:', err);
+      setGlobalError('Unable to load global rankings right now. Please try again.');
+      setGlobalLoading(false);
+      setGlobalLoadedOnce(true);
+    });
+    return () => {
+      closed = true;
+      unsubscribeUsers();
+      roomUnsubs.forEach(unsub => unsub());
+    };
+  }, [scope, roomId, globalRefresh]);
 
   const activeUsers = scope === 'global' ? globalUsers : roomUsers;
   const activeStats = scope === 'global' ? globalStats : roomStats;
