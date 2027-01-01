@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   collection,
@@ -10,7 +10,6 @@ import {
   deleteDoc,
   doc,
   updateDoc,
-  setDoc,
 } from 'firebase/firestore';
 import {
   ArrowLeft,
@@ -36,6 +35,8 @@ import { motion, AnimatePresence } from 'motion/react';
 import { soundService, SOUNDS } from '../lib/audio';
 import { useAuth } from '../context/AuthContext';
 import { useStudyTimer } from '../context/StudyTimerContext';
+import { DEFAULT_SCORE_METRICS } from '../lib/daily-score';
+import { useDailyScoreEditor } from '../lib/use-daily-score-editor';
 import {
   getTodoBucket,
   isActiveTodoForView,
@@ -101,32 +102,34 @@ const CircularProgress = ({
 
 export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
   const { user: authUser, impersonatedUser, roomId } = useAuth();
-  const { todayStudySeconds } = useStudyTimer();
+  const { todayDateStr: currentDayStr } = useStudyTimer();
   const user = impersonatedUser || authUser;
   const isImpersonating = !!impersonatedUser;
 
   const [todos, setTodos] = useState<any[]>([]);
   const [newTodoText, setNewTodoText] = useState('');
   const [activeTodoFilter, setActiveTodoFilter] = useState<'today' | 'yesterday' | 'someday'>('today');
-  const [currentDate] = useState(new Date());
-  const [currentDayStr] = useState(format(new Date(), 'yyyy-MM-dd'));
+  const currentDate = new Date(`${currentDayStr}T00:00:00`);
 
   const [metrics, setMetrics] = useState<any[]>([]);
   const [weeklyTest, setWeeklyTest] = useState<WeeklyTestConfig>({ ...DEFAULT_WEEKLY_TEST_CONFIG });
-  const [statsRecord, setStatsRecord] = useState<Record<string, any>>({});
   const [isSavingStats, setIsSavingStats] = useState(false);
-  const [isBackgroundSaving, setIsBackgroundSaving] = useState(false);
   const [profile, setProfile] = useState<any>(null);
 
-  const isLocalUpdate = useRef(false);
-  const focusedFieldRef = useRef<string | null>(null);
+  const { statsRecord, changeMetric, saveNow, isBackgroundSaving } = useDailyScoreEditor(
+    user && roomId ? { uid: user.uid, roomId, date: currentDayStr, displayName: profile?.displayName || user.displayName, photoURL: profile?.photoURL || user.photoURL } : null,
+    isImpersonating
+  );
+  const [saveError, setSaveError] = useState('');
+  const editMetric = (field: string, value: number | boolean) => {
+    setSaveError('');
+    void changeMetric(field, value).catch(err => {
+      console.error('Failed to save metric:', err);
+      setSaveError('Could not save record. Check your connection and try again.');
+    });
+  };
 
-  const DEFAULT_METRICS = [
-    { id: 'tasks', displayName: 'Todo Targets', type: 'boolean', weight: 40, displayFormat: 'consistency' },
-    { id: 'flashcardsRevision', displayName: 'Flashcards', type: 'number', weight: 20, displayFormat: 'heatmap', standard: 70, elite: 150 },
-    { id: 'practiceQuestions', displayName: 'Practice Qs', type: 'number', weight: 20, displayFormat: 'heatmap', standard: 50, elite: 150 },
-    { id: 'studyHours', displayName: 'Study Hours', type: 'number', weight: 20, displayFormat: 'weekly', standard: 7, elite: 13 },
-  ];
+  const DEFAULT_METRICS = DEFAULT_SCORE_METRICS;
 
   useEffect(() => {
     if (!user) return;
@@ -176,31 +179,10 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
       (error) => console.warn('Error listening to todos:', error)
     );
 
-    const statsDocRef = doc(db, 'rooms', roomId, 'users', user.uid, 'dailyStats', currentDayStr);
-    const unsubStats = onSnapshot(
-      statsDocRef,
-      (snap) => {
-        if (snap.exists()) {
-          const serverData = snap.data();
-          setStatsRecord((prev) =>
-            focusedFieldRef.current
-              ? { ...serverData, [focusedFieldRef.current]: prev[focusedFieldRef.current] }
-              : serverData
-          );
-        } else {
-          setStatsRecord((prev) =>
-            focusedFieldRef.current ? { [focusedFieldRef.current]: prev[focusedFieldRef.current] } : {}
-          );
-        }
-      },
-      (error) => console.warn('Error listening to daily stats:', error)
-    );
-
     return () => {
       unsubProfile();
       unsubMetrics();
       unsubscribeTodos();
-      unsubStats();
     };
   }, [user, currentDayStr, roomId]);
 
@@ -246,75 +228,12 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
 
   const currentScore = calculatePoints();
 
-  useEffect(() => {
-    if (!user || isImpersonating) return;
-    if (!isLocalUpdate.current) return;
-
-    const timer = setTimeout(() => {
-      handleSaveStats(statsRecord, true);
-    }, 2000);
-
-    return () => clearTimeout(timer);
-  }, [strictlyTodayCompleted, strictlyTodayTotal, statsRecord, user?.uid]);
-
-  const handleSaveStats = async (updatedRecord = statsRecord, isBackground = false) => {
-    if (!user || isImpersonating || !roomId) return;
-    isLocalUpdate.current = false;
-
-    if (isBackground) setIsBackgroundSaving(true);
-    else setIsSavingStats(true);
-
-    const scoreData = calculatePoints(updatedRecord);
-    const flashcardsVal = parseInt(updatedRecord.flashcardsRevision?.toString() || '0') || 0;
-    const practiceVal = parseInt(updatedRecord.practiceQuestions?.toString() || '0') || 0;
-    const storedSeconds =
-      typeof updatedRecord.studySeconds === 'number' && Number.isFinite(updatedRecord.studySeconds)
-        ? Math.max(updatedRecord.studySeconds, todayStudySeconds)
-        : Math.max(Math.round((parseFloat(updatedRecord.studyHours?.toString() || '0') || 0) * 3600), todayStudySeconds);
-    const studyVal = Number((storedSeconds / 3600).toFixed(4));
-
-    const statsData: Record<string, any> = {
-      ...updatedRecord,
-      flashcardsRevision: flashcardsVal,
-      practiceQuestions: practiceVal,
-      studySeconds: storedSeconds,
-      studyHours: studyVal,
-      dailyPointScore: scoreData.total,
-      scoreBreakdown: scoreData.breakdown,
-      tasksCompleted: strictlyTodayCompleted,
-      tasksTotal: strictlyTodayTotal,
-      updatedAt: serverTimestamp(),
-      date: currentDayStr,
-      userDisplayName: profile?.displayName || user.displayName || 'Unknown User',
-      userPhotoURL: profile?.photoURL || user.photoURL || null,
-      userId: user.uid,
-    };
-
-    if ('testMaxMarks' in statsData) {
-      const parsed = parseFloat(statsData.testMaxMarks?.toString() || '');
-      if (statsData.testMaxMarks === null || statsData.testMaxMarks === '' || isNaN(parsed)) delete statsData.testMaxMarks;
-      else statsData.testMaxMarks = parsed;
-    }
-
-    if ('testObtainedMarks' in statsData) {
-      const parsed = parseFloat(statsData.testObtainedMarks?.toString() || '');
-      if (statsData.testObtainedMarks === null || statsData.testObtainedMarks === '' || isNaN(parsed)) delete statsData.testObtainedMarks;
-      else statsData.testObtainedMarks = parsed;
-    }
-
-    try {
-      const globalStatId = `${user.uid}_${currentDayStr}`;
-      await setDoc(doc(db, `rooms/${roomId}/users/${user.uid}/dailyStats/${currentDayStr}`), statsData, { merge: true });
-      await setDoc(doc(db, `rooms/${roomId}/globalDailyStats/${globalStatId}`), statsData, { merge: true });
-    } catch (err) {
-      console.error('Error saving daily stats:', err);
-      if (!isBackground) {
-        handleFirestoreError(err, OperationType.WRITE, `rooms/${roomId}/users/${user.uid}/dailyStats/${currentDayStr}`);
-      }
-    } finally {
-      setIsSavingStats(false);
-      setIsBackgroundSaving(false);
-    }
+  const handleSaveStats = async () => {
+    setIsSavingStats(true);
+    setSaveError('');
+    try { await saveNow(); }
+    catch (error) { console.error(error); setSaveError('Could not save record. Check your connection and try again.'); }
+    finally { setIsSavingStats(false); }
   };
 
   const handleAddTodo = async (e: React.FormEvent) => {
@@ -322,7 +241,6 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
     if (!user || !newTodoText.trim() || isImpersonating || !roomId) return;
 
     try {
-      isLocalUpdate.current = true;
       const dueDateToSave = activeTodoFilter === 'someday' ? 'someday' : 'today';
       await addDoc(collection(db, `rooms/${roomId}/users/${user.uid}/todos`), {
         text: newTodoText.trim(),
@@ -340,7 +258,6 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
   const handleToggleTodo = async (todoId: string, completed: boolean) => {
     if (!user || isImpersonating || !roomId) return;
     try {
-      isLocalUpdate.current = true;
       if (!completed) soundService.play(SOUNDS.SUCCESS);
       await updateDoc(doc(db, `rooms/${roomId}/users/${user.uid}/todos`, todoId), {
         completed: !completed,
@@ -354,7 +271,6 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
   const handleDeleteTodo = async (todoId: string) => {
     if (!user || isImpersonating || !roomId) return;
     try {
-      isLocalUpdate.current = true;
       await deleteDoc(doc(db, `rooms/${roomId}/users/${user.uid}/todos`, todoId));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `rooms/${roomId}/users/${user.uid}/todos/${todoId}`);
@@ -682,15 +598,7 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
                         type="number"
                         min="1"
                         value={statsRecord.testMaxMarks !== undefined && statsRecord.testMaxMarks !== 0 ? statsRecord.testMaxMarks : ''}
-                        onFocus={() => { focusedFieldRef.current = 'testMaxMarks'; }}
-                        onBlur={() => { focusedFieldRef.current = null; }}
-                        onChange={(e) => {
-                          isLocalUpdate.current = true;
-                          setStatsRecord({
-                            ...statsRecord,
-                            testMaxMarks: e.target.value === '' ? 0 : Number(e.target.value),
-                          });
-                        }}
+                        onChange={(e) => editMetric('testMaxMarks', e.target.value === '' ? 0 : Number(e.target.value))}
                         disabled={isImpersonating}
                         placeholder="100"
                         className="eco-field font-mono tabular-nums"
@@ -704,15 +612,7 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
                         type="number"
                         min="0"
                         value={statsRecord.testObtainedMarks !== undefined && statsRecord.testObtainedMarks !== 0 ? statsRecord.testObtainedMarks : ''}
-                        onFocus={() => { focusedFieldRef.current = 'testObtainedMarks'; }}
-                        onBlur={() => { focusedFieldRef.current = null; }}
-                        onChange={(e) => {
-                          isLocalUpdate.current = true;
-                          setStatsRecord({
-                            ...statsRecord,
-                            testObtainedMarks: e.target.value === '' ? 0 : Number(e.target.value),
-                          });
-                        }}
+                        onChange={(e) => editMetric('testObtainedMarks', e.target.value === '' ? 0 : Number(e.target.value))}
                         disabled={isImpersonating}
                         placeholder="85"
                         className="eco-field font-mono tabular-nums"
@@ -733,10 +633,7 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
                             type="button"
                             role="checkbox"
                             aria-checked={isTrue}
-                            onClick={() => {
-                              isLocalUpdate.current = true;
-                              setStatsRecord({ ...statsRecord, [m.id]: !isTrue });
-                            }}
+                            onClick={() => editMetric(m.id, !isTrue)}
                             disabled={isImpersonating}
                             className={`w-full flex items-center justify-between gap-3 py-3 px-3.5 rounded-xl border transition-colors text-left cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                               isTrue
@@ -781,15 +678,7 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
                               min="0"
                               step="1"
                               value={val !== undefined && val !== 0 ? val : ''}
-                              onFocus={() => { focusedFieldRef.current = m.id; }}
-                              onBlur={() => { focusedFieldRef.current = null; }}
-                              onChange={(e) => {
-                                isLocalUpdate.current = true;
-                                setStatsRecord({
-                                  ...statsRecord,
-                                  [m.id]: e.target.value === '' ? 0 : Number(e.target.value),
-                                });
-                              }}
+                              onChange={(e) => editMetric(m.id, e.target.value === '' ? 0 : Number(e.target.value))}
                               disabled={isImpersonating}
                               placeholder="0"
                               className="eco-field font-mono tabular-nums"
@@ -800,9 +689,10 @@ export default function TodayTargetView({ onClose }: TodayTargetViewProps) {
                     );
                   })}
 
+                {saveError && <p role="alert" className="text-sm text-rose-500">{saveError}</p>}
                 <button
                   type="button"
-                  onClick={() => handleSaveStats(statsRecord)}
+                  onClick={handleSaveStats}
                   disabled={isSavingStats || isImpersonating}
                   className="eco-btn-primary w-full h-11 text-[14px] mt-2"
                 >

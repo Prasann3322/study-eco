@@ -87,6 +87,7 @@ export default function DiscordLayout() {
     resetTimer,
     saveAndResetTimer,
     dismissAlarm,
+    todayDateStr,
   } = useStudyTimer();
   
   // Effective User: If admin is impersonating, use the impersonated user's ID for data fetching
@@ -186,7 +187,7 @@ export default function DiscordLayout() {
     );
 
     // Listen to today's stats inside room sandbox
-    const todayStr = format(new Date(), 'yyyy-MM-dd');
+    const todayStr = todayDateStr;
     const statsDocRef = doc(db, 'rooms', roomId, 'users', user.uid, 'dailyStats', todayStr);
     const unsubStats = onSnapshot(
       statsDocRef,
@@ -228,7 +229,7 @@ export default function DiscordLayout() {
       unsubStats();
       unsubGlobal();
     };
-  }, [user?.uid, roomId]);
+  }, [user?.uid, roomId, todayDateStr]);
 
   const prevUrlChannelIdRef = useRef<string | undefined>(undefined);
 

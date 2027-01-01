@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { db } from '../../lib/firebase';
-import { doc, getDoc, collection, getDocs, orderBy, query, limit, deleteDoc } from 'firebase/firestore';
+import { doc, getDoc, collection, getDocs, orderBy, query, limit, deleteDoc, onSnapshot } from 'firebase/firestore';
 import { ArrowLeft, CheckCircle2, Clock, Trash2 } from 'lucide-react';
 import { format, isToday, startOfDay } from 'date-fns';
 import {
@@ -106,71 +106,43 @@ export default function UserDetail() {
   };
 
   useEffect(() => {
-    const fetchUserData = async () => {
-      if (!userId || !roomId) {
-        setLoading(false);
+    if (!userId || !roomId) {
+      setLoading(false);
+      return;
+    }
+    let closed = false;
+    let stopTodos: (() => void) | undefined;
+    let stopStats: (() => void) | undefined;
+    let activePath = '';
+    setLoading(true);
+    const stopProfile = onSnapshot(doc(db, 'users', userId), userSnap => {
+      if (closed) return;
+      const data = userSnap.data();
+      if (!data || (data.roomId !== roomId && !isSuperAdmin)) {
+        stopTodos?.(); stopStats?.();
+        activePath = '';
+        setUserProfile(null); setTodos([]); setDailyStats([]); setLoading(false);
         return;
       }
-      try {
-        const userSnap = await getDoc(doc(db, 'users', userId));
-        let userRoomId: string | null = null;
-        if (userSnap.exists()) {
-          const uData = userSnap.data();
-          if (uData.roomId !== roomId && !isSuperAdmin) {
-            setUserProfile(null);
-            setLoading(false);
-            return;
-          }
-          setUserProfile({ id: userSnap.id, ...uData });
-          userRoomId = uData.roomId || null;
-        } else {
-          setUserProfile(null);
-          setLoading(false);
-          return;
-        }
-
-        let todosSnap;
-        if (userRoomId) {
-          todosSnap = await getDocs(query(collection(db, 'rooms', userRoomId, 'users', userId, 'todos'), orderBy('createdAt', 'desc')));
-        } else {
-          todosSnap = await getDocs(query(collection(db, 'users', userId, 'todos'), orderBy('createdAt', 'desc')));
-        }
-        setTodos(todosSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-
-        let statsSnap;
-        if (userRoomId) {
-          statsSnap = await getDocs(query(
-            collection(db, 'rooms', userRoomId, 'users', userId, 'dailyStats'),
-            orderBy('date', 'desc'),
-            limit(7)
-          ));
-        } else {
-          statsSnap = await getDocs(query(
-            collection(db, 'users', userId, 'dailyStats'),
-            orderBy('date', 'desc'),
-            limit(7)
-          ));
-        }
-
-        const statsData = statsSnap.docs.map(doc => {
-          const data = doc.data();
-          return {
-            day: new Date(data.date).toLocaleDateString('en-US', { weekday: 'short' }),
-            count: data.tasksCompleted || 0,
-            score: data.dailyPointScore || 0,
-            date: data.date,
-          };
-        }).reverse();
-
-        setDailyStats(statsData);
-      } catch (err) {
-        console.error('Error fetching user data:', err);
-      } finally {
+      setUserProfile({ id: userSnap.id, ...data });
+      const userPath = data.roomId ? `rooms/${data.roomId}/users/${userId}` : `users/${userId}`;
+      if (activePath === userPath) return;
+      activePath = userPath;
+      stopTodos?.(); stopStats?.();
+      setTodos([]); setDailyStats([]);
+      stopTodos = onSnapshot(query(collection(db, `${userPath}/todos`), orderBy('createdAt', 'desc')), snap => {
+        if (!closed && activePath === userPath) setTodos(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+      }, err => console.warn('[UserDetail] Task listener failed:', err));
+      stopStats = onSnapshot(query(collection(db, `${userPath}/dailyStats`), orderBy('date', 'desc'), limit(7)), snap => {
+        if (closed || activePath !== userPath) return;
+        setDailyStats(snap.docs.map(d => {
+          const stat = d.data();
+          return { day: new Date(`${stat.date}T00:00:00`).toLocaleDateString('en-US', { weekday: 'short' }), count: stat.tasksCompleted || 0, score: stat.dailyPointScore || 0, date: stat.date };
+        }).reverse());
         setLoading(false);
-      }
-    };
-
-    fetchUserData();
+      }, err => { console.warn('[UserDetail] Score listener failed:', err); if (!closed) setLoading(false); });
+    }, err => { console.warn('[UserDetail] Profile listener failed:', err); if (!closed) setLoading(false); });
+    return () => { closed = true; stopProfile(); stopTodos?.(); stopStats?.(); };
   }, [userId, roomId, isSuperAdmin]);
 
   if (loading) {
