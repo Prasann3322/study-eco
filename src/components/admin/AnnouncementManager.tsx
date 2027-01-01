@@ -13,7 +13,9 @@ export default function AnnouncementManager() {
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const { roomId } = useAuth();
+  const { roomId: currentRoomId, adminRoomId, isSuperAdmin } = useAuth();
+  const roomId = isSuperAdmin ? 'global' : (adminRoomId || currentRoomId);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     if (roomId) {
@@ -37,6 +39,7 @@ export default function AnnouncementManager() {
     if (!title.trim() || !content.trim() || !roomId) return;
 
     setLoading(true);
+    setError('');
     try {
       const announcementRef = await addDoc(
   collection(db, 'rooms', roomId, 'announcements'), {
@@ -58,6 +61,7 @@ export default function AnnouncementManager() {
       fetchAnnouncements();
     } catch (err) {
       console.error('Error sending announcement:', err);
+      setError('Could not publish. Check your room administrator access and Firestore rules.');
     } finally {
       setLoading(false);
     }
@@ -78,7 +82,7 @@ export default function AnnouncementManager() {
     <div className="px-5 py-8 md:px-10 md:py-10 space-y-10">
       <header className="pb-6 border-b border-[var(--border-subtle)] space-y-1">
         <h2 className="text-2xl md:text-3xl font-semibold text-[var(--header-primary)] tracking-tight">Announcements</h2>
-        <p className="text-sm text-[var(--text-muted)]">Share updates and notices with everyone in the room.</p>
+        <p className="text-sm text-[var(--text-muted)]">{isSuperAdmin ? 'Publish updates to every Study Eco room.' : 'Share updates and notices with everyone in the room.'}</p>
       </header>
 
       <div className="grid grid-cols-1 lg:grid-cols-[1fr_1.2fr] gap-12">
@@ -91,6 +95,7 @@ export default function AnnouncementManager() {
               <input
                 type="text"
                 placeholder="Weekly schedule update"
+                maxLength={200}
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 className="eco-field"
@@ -102,6 +107,7 @@ export default function AnnouncementManager() {
               <label className="text-xs text-[var(--text-muted)] block">Message</label>
               <textarea
                 placeholder="Write your update..."
+                maxLength={5000}
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
                 className="w-full bg-transparent text-[var(--header-primary)] py-3 px-0 border-0 border-b border-[var(--border-subtle)] focus:border-[var(--accent)] outline-none transition-colors text-[15px] min-h-[140px] resize-none placeholder:text-[var(--text-muted)]/60 leading-relaxed"
@@ -109,6 +115,7 @@ export default function AnnouncementManager() {
               />
             </div>
 
+            {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
             <div className="flex items-center gap-4">
               <button
                 type="submit"

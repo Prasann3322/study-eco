@@ -1,4 +1,5 @@
 import { Capacitor } from '@capacitor/core';
+import { syncNativeTimerNotification } from './native-timer-notifications';
 import { auth, db } from './firebase';
 import { doc, updateDoc, arrayRemove } from 'firebase/firestore';
 
@@ -27,6 +28,7 @@ export async function signOutStudyEco() {
   const user = auth.currentUser;
 
   if (user && Capacitor.isNativePlatform()) {
+    await withTimeout(syncNativeTimerNotification(null)).catch(console.warn);
     const storageKey = `studyeco_push_token_${user.uid}`;
 
     try {

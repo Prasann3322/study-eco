@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { Capacitor } from '@capacitor/core';
+import { syncNativeTimerNotification } from '../lib/native-timer-notifications';
 import { format } from 'date-fns';
 import { collection, doc, onSnapshot } from 'firebase/firestore';
 import { db } from '../lib/firebase';
@@ -100,13 +101,14 @@ function createInitialState(dateStr: string): PersistedTimerState {
 }
 
 export const StudyTimerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user: authUser, impersonatedUser, roomId } = useAuth();
+  const { user: authUser, impersonatedUser, roomId, loading: authLoading } = useAuth();
   const effectiveUser = impersonatedUser || authUser;
   const isImpersonating = !!impersonatedUser;
   const uid = effectiveUser?.uid || null;
 
   const [todayStr, setTodayStr] = useState(() => format(new Date(), 'yyyy-MM-dd'));
   const [state, setState] = useState<PersistedTimerState>(() => createInitialState(todayStr));
+  const [loadedTimerUid, setLoadedTimerUid] = useState<string | null | undefined>(undefined);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [isRinging, setIsRinging] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -144,6 +146,8 @@ export const StudyTimerProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   useEffect(() => {
     const currentDay = format(new Date(), 'yyyy-MM-dd');
     setTodayStr(currentDay);
+    setLoadedTimerUid(uid);
+    completionHandledRef.current = false;
     if (!uid) {
       timerAlarm.stopRing();
       setIsRinging(false);
@@ -194,15 +198,31 @@ export const StudyTimerProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
   }, [uid]);
 
+  // Native Android alarm follows the persisted wall-clock deadline, not React ticks.
+  // On completion do not cancel the already scheduled OS notification.
+  useEffect(() => {
+    if (authLoading || loadedTimerUid !== uid) return;
+    if (!uid || isImpersonating) {
+      void syncNativeTimerNotification(null);
+      return;
+    }
+    if (state.isCompleted) return;
+    const deadline = state.isRunning && state.startedAt
+      ? state.startedAt + (state.durationSeconds - state.accumulatedSeconds) * 1000
+      : null;
+    void syncNativeTimerNotification(deadline, isMuted);
+  }, [uid, loadedTimerUid, authLoading, isImpersonating, state.isRunning, state.startedAt,
+      state.durationSeconds, state.accumulatedSeconds, state.isCompleted, isMuted]);
+
   // Persist timer state changes
   useEffect(() => {
-    if (!uid) return;
+    if (!uid || loadedTimerUid !== uid) return;
     try {
       localStorage.setItem(getTimerStorageKey(uid), JSON.stringify(state));
     } catch {
       // ignore quota errors
     }
-  }, [uid, state]);
+  }, [uid, loadedTimerUid, state]);
 
   // Persist session log
   const appendSessionLog = useCallback((entry: StudySessionLog) => {

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Study Eco</string>
+    <string name="title_activity_main">Study Eco</string>
+    <string name="package_name">com.studyeco.app</string>
+    <string name="custom_url_scheme">com.studyeco.app</string>
+</resources>

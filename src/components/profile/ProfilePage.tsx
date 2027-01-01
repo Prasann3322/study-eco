@@ -53,7 +53,9 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { signOut, updateProfile } from 'firebase/auth'; // Added updateProfile
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Capacitor } from '@capacitor/core';
+import { useNotificationContext } from '../../context/NotificationContext';
 import { useAuth } from '../../context/AuthContext';
 import { formatClock, formatDurationCompact, useStudyTimer } from '../../context/StudyTimerContext';
 import { formatDistanceToNow, isToday, isYesterday, format, subDays, startOfYear, eachDayOfInterval, startOfDay, startOfWeek, endOfWeek } from 'date-fns';
@@ -178,10 +180,14 @@ export default function ProfilePage() {
   const [isDeletingAccount, setIsDeletingAccount] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [showMobileMenu, setShowMobileMenu] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 1024 : false
-  );
-  const [activeTab, setActiveTab] = useState<'account' | 'profile' | 'safety' | 'appearance' | 'todos' | 'notifications' | 'contact'>('account');
+  const [profileParams, setProfileParams] = useSearchParams();
+  const sections = ['account', 'profile', 'safety', 'appearance', 'todos', 'notifications', 'contact'] as const;
+  type ProfileSection = typeof sections[number];
+  const rawSection = profileParams.get('section');
+  const activeTab: ProfileSection = sections.includes(rawSection as ProfileSection) ? rawSection as ProfileSection : 'account';
+  const showMobileMenu = typeof window !== 'undefined' && window.innerWidth < 1024 && !rawSection;
+  const setActiveTab = (section: ProfileSection) => setProfileParams({ section });
+  const { requestPermission } = useNotificationContext();
   const [showEmail, setShowEmail] = useState(false);
   const [todos, setTodos] = useState<{ id: string, text: string, completed: boolean, createdAt: Timestamp, completedAt?: Timestamp, dueDate?: string }[]>([]);
   const [newTodoText, setNewTodoText] = useState('');
@@ -963,7 +969,6 @@ export default function ProfilePage() {
       onClick={() => {
         setActiveTab(id);
         setIsSidebarOpen(false);
-        setShowMobileMenu(false);
       }}
       className={`w-full flex items-center gap-2.5 px-3.5 py-2 rounded-full text-sm transition-colors cursor-pointer touch-manipulation select-none ${
         activeTab === id
@@ -982,7 +987,6 @@ export default function ProfilePage() {
       onClick={() => {
         soundService.play(SOUNDS.CLICK);
         setActiveTab(id);
-        setShowMobileMenu(false);
       }}
       className="w-full flex items-center justify-between px-1 py-4 text-left hover:bg-[var(--header-primary)]/[0.03] active:bg-[var(--header-primary)]/[0.05] transition-colors cursor-pointer touch-manipulation select-none"
     >
@@ -1053,11 +1057,10 @@ export default function ProfilePage() {
               type="button"
               onClick={() => {
                 if (!showMobileMenu) {
-                  setShowMobileMenu(true);
+                  setProfileParams({}, { replace: true });
                   return;
                 }
-                if (window.history.length > 1) navigate(-1);
-                else navigate('/');
+                navigate('/', { replace: true });
               }}
               className="lg:hidden -ml-1.5 flex h-9 w-9 items-center justify-center rounded-full text-[var(--header-primary)] hover:bg-[var(--header-primary)]/[0.06] active:scale-95 transition-all shrink-0 cursor-pointer"
               aria-label="Back"
@@ -1067,8 +1070,7 @@ export default function ProfilePage() {
             <button
               type="button"
               onClick={() => {
-                if (window.history.length > 1) navigate(-1);
-                else navigate('/');
+                navigate('/', { replace: true });
               }}
               className="hidden lg:flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-muted)] hover:text-[var(--header-primary)] hover:bg-[var(--header-primary)]/[0.06] transition-colors cursor-pointer"
               aria-label="Back"
@@ -1116,8 +1118,7 @@ export default function ProfilePage() {
                 onClick={() => {
                   soundService.play(SOUNDS.CLICK);
                   setActiveTab('account');
-                  setShowMobileMenu(false);
-                }}
+                          }}
                 className="w-full flex items-center gap-4 pb-6 border-b border-[var(--border-subtle)] hover:opacity-90 active:scale-[0.99] transition-all text-left cursor-pointer"
               >
                 <div className="w-13 h-13 rounded-full bg-[var(--bg-secondary)] overflow-hidden border border-[var(--border-subtle)] shrink-0">
@@ -2200,13 +2201,14 @@ export default function ProfilePage() {
                 <div className="divide-y divide-[var(--border-subtle)] border-b border-[var(--border-subtle)]">
                   <div className="py-5 flex items-center justify-between gap-6">
                     <div className="space-y-1">
-                      <p className="text-[15px] font-medium text-[var(--header-primary)]">Desktop notifications</p>
+                      <p className="text-[15px] font-medium text-[var(--header-primary)]">Message and announcement notifications</p>
                       <p className="text-sm text-[var(--text-muted)] leading-relaxed">
-                        Receive browser alerts for mentions and messages while the app is in the background.
+                        Receive alerts for messages and announcements when notifications are permitted.
                       </p>
                     </div>
                     <button
-                      onClick={() => handleToggleSetting('notificationsEnabled', !(profile?.notificationsEnabled ?? true))}
+                      disabled={isImpersonating}
+                      onClick={() => { if (profile?.notificationsEnabled !== false) void handleToggleSetting('notificationsEnabled', false); else void requestPermission(); }}
                       className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ${(profile?.notificationsEnabled ?? true) ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'}`}
                     >
                       <span
@@ -2215,6 +2217,24 @@ export default function ProfilePage() {
                     </button>
                   </div>
 
+                  <div className="py-5 space-y-2">
+                    <button type="button" disabled={isImpersonating} onClick={() => void requestPermission()} className="eco-btn-primary px-4 py-2 text-sm">
+                      Enable device notifications
+                    </button>
+                    <p className="text-sm text-[var(--text-muted)]">If permission is blocked, enable notifications in your phone or browser settings.</p>
+                    {Capacitor.getPlatform() === 'android' && (
+                      <>
+                        <button type="button" disabled={isImpersonating}
+                          onClick={() => void import('@capacitor/local-notifications')
+                            .then(({ LocalNotifications }) => LocalNotifications.changeExactNotificationSetting())
+                            .catch(error => console.warn('Alarm settings unavailable:', error))}
+                          className="eco-btn-primary px-4 py-2 text-sm">
+                          Allow precise timer alerts
+                        </button>
+                        <p className="text-sm text-[var(--text-muted)]">Allow alarms and reminders for on-time background timer notifications.</p>
+                      </>
+                    )}
+                  </div>
                   <div className="py-5 flex items-center justify-between gap-6">
                     <div className="space-y-1">
                       <p className="text-[15px] font-medium text-[var(--header-primary)]">Sound effects</p>

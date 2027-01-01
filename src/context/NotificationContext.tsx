@@ -307,6 +307,20 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         const { PushNotifications } = await import('@capacitor/push-notifications');
         if (cancelled) return;
 
+        // Create high-importance Android channels before registering the device.
+        if (Capacitor.getPlatform() === 'android') {
+          for (const [id, name] of [
+            ['studyeco_messages_v2', 'Study Eco messages'],
+            ['studyeco_announcements_v2', 'Study Eco announcements'],
+          ]) {
+            try {
+              await PushNotifications.createChannel({ id, name, importance: 4, visibility: 0, vibration: true });
+            } catch (error) {
+              console.warn('[CapacitorPush] Channel unavailable:', id, error);
+            }
+          }
+        }
+        if (cancelled) return;
         // Register listeners safely before calling register()
         try {
           const regHandle = await PushNotifications.addListener('registration', async (token) => {
@@ -682,7 +696,7 @@ await nativePushRequestRef.current(false);
                   tag: channelId,
                   url: `/channel/${channelId}`
                 });
-                soundService.play(isMention ? SOUNDS.MENTION : SOUNDS.MESSAGE);
+                if (!Capacitor.isNativePlatform()) soundService.play(isMention ? SOUNDS.MENTION : SOUNDS.MESSAGE);
               }
             }
           } else {
@@ -697,49 +711,44 @@ await nativePushRequestRef.current(false);
       handleFirestoreError(err, OperationType.LIST, channelsPath);
     });
 
-    // Listen for announcements
-    const annPath = `rooms/${roomId}/announcements`;
-    const qAnnouncements = query(collection(db, annPath), orderBy('createdAt', 'desc'), limit(1));
-    const unsubAnnouncements = onSnapshot(qAnnouncements, (snap) => {
-      if (snap.empty) {
-        latestAnnouncementRef.current = null;
-        setHasNewAnnouncement(false);
-        return;
-      }
-      const annDoc = snap.docs[0];
-      const annId = annDoc.id;
-      const lastAnnouncement = annDoc.data();
-      const createdAt = (lastAnnouncement.createdAt as Timestamp)?.toMillis?.();
-      if (!createdAt) return;
-
-      latestAnnouncementRef.current = { id: annId, createdAt, title: lastAnnouncement.title };
-
-      const lastRead = lastReadTimesRef.current['announcements'] || 0;
-      if (createdAt > lastRead) {
-        setHasNewAnnouncement(true);
-        if (!processedMessageIds.current.has(annId)) {
-          processedMessageIds.current.add(annId);
-          if (createdAt > sessionStartTime.current) {
-            soundService.play(SOUNDS.MENTION);
-            showLocalNotification("New Announcement!", {
-              body: lastAnnouncement.title || "A new update has been posted.",
-              icon: 'https://api.dicebear.com/7.x/bottts/svg?seed=study-eco-announcement',
-              tag: 'announcement',
-              url: '/?announcements=true'
-            });
+    // Both the current room and super-admin's global announcements.
+    const latestByRoom = new Map<string, { id: string; createdAt: number; title?: string }>();
+    latestAnnouncementRef.current = null;
+    setHasNewAnnouncement(false);
+    const unsubAnnouncements = [...new Set([roomId, 'global'])].map(source =>
+      onSnapshot(query(collection(db, 'rooms', source, 'announcements'), orderBy('createdAt', 'desc'), limit(1)), snap => {
+        if (snap.empty) latestByRoom.delete(source);
+        else {
+          const annDoc = snap.docs[0];
+          const data = annDoc.data();
+          const createdAt = (data.createdAt as Timestamp)?.toMillis?.();
+          if (!createdAt) return;
+          const id = source + '/' + annDoc.id;
+          latestByRoom.set(source, { id, createdAt, title: data.title });
+          if (createdAt > (lastReadTimesRef.current['announcements'] || 0)
+              && !processedMessageIds.current.has(id)) {
+            processedMessageIds.current.add(id);
+            if (createdAt > sessionStartTime.current && data.authorId !== user.uid
+                && !Capacitor.isNativePlatform()) {
+              soundService.play(SOUNDS.MENTION);
+              showLocalNotification('New Announcement!', {
+                body: data.title || 'A new update has been posted.',
+                tag: 'announcement',
+                url: '/?announcements=true'
+              });
+            }
           }
         }
-      } else {
-        setHasNewAnnouncement(false);
-      }
-    }, (err) => {
-      console.error("Announcements sync error:", err);
-    });
+        const latest = [...latestByRoom.values()].sort((a, b) => b.createdAt - a.createdAt)[0] || null;
+        latestAnnouncementRef.current = latest;
+        setHasNewAnnouncement(!!latest && latest.createdAt > (lastReadTimesRef.current['announcements'] || 0));
+      }, err => console.warn('Announcements sync error:', source, err))
+    );
 
     return () => {
       unsubChannels();
       unsubscribeList.forEach(u => u());
-      unsubAnnouncements();
+      unsubAnnouncements.forEach(unsubscribe => unsubscribe());
     };
   }, [user, isLastReadReady, roomId, loading, markAsRead, showLocalNotification, syncChannelUnreadState]);
 

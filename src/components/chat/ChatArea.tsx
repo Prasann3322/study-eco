@@ -674,7 +674,7 @@ export default function ChatArea({
             </motion.div>
           )}
         </AnimatePresence>
-        <div className={`relative bg-[var(--chat-input-bg)] border border-[var(--border-subtle)] focus-within:border-[var(--accent)] ${(replyingTo || stagedImagePreview) ? 'rounded-b-2xl' : 'rounded-full'} flex items-center px-3 md:px-4 py-2 transition-colors ${isImpersonating ? 'opacity-50 cursor-not-allowed' : ''}`}>
+        <div className={`relative bg-[var(--chat-input-bg)] border border-[var(--border-subtle)] ${(replyingTo || stagedImagePreview) ? 'rounded-b-2xl' : 'rounded-full'} flex items-center px-3 md:px-4 py-2 transition-colors ${isImpersonating ? 'opacity-50 cursor-not-allowed' : ''}`}>
           <AnimatePresence>
             {showEmojiPicker && !isImpersonating && (
               <EmojiPicker
@@ -726,7 +726,7 @@ export default function ChatArea({
               onChange={(e) => setInputText(e.target.value)}
               placeholder={isImpersonating ? "View-only restricted mode" : stagedFile ? "Add a caption..." : `Message #${channel.name}`}
               disabled={isImpersonating}
-              className="w-full min-w-0 bg-transparent text-[var(--header-primary)] outline-none placeholder:text-[var(--text-muted)]/60 py-1 text-[14px]"
+              className="studyeco-message-input w-full min-w-0 bg-transparent text-[var(--header-primary)] outline-none focus-visible:outline-none placeholder:text-[var(--text-muted)]/60 py-1 text-[14px]"
             />
             {!isImpersonating && (
               <button

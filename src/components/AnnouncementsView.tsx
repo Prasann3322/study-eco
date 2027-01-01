@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { db, auth } from '../lib/firebase';
+import { db } from '../lib/firebase';
 import { collection, query, orderBy, onSnapshot, limit } from 'firebase/firestore';
 import { ArrowLeft, Megaphone, X } from 'lucide-react';
 import { format } from 'date-fns';
@@ -11,53 +11,42 @@ interface AnnouncementsViewProps {
   onClose: () => void;
 }
 
-enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write',
-}
-
-function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
-  const errInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-    },
-    operationType,
-    path,
-  };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
-}
-
 export default function AnnouncementsView({ isOpen, onClose }: AnnouncementsViewProps) {
   const { roomId } = useAuth();
   const [announcements, setAnnouncements] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [syncError, setSyncError] = useState(false);
 
   useEffect(() => {
     if (!isOpen || !roomId) return;
 
-    const q = query(
-      collection(db, 'rooms', roomId, 'announcements'),
-      orderBy('createdAt', 'desc'),
-      limit(20)
-    );
-
-    const unsubscribe = onSnapshot(
-      q,
-      (snap) => {
-        setAnnouncements(snap.docs.map((doc) => ({ id: doc.id, ...doc.data() })));
-        setLoading(false);
+    setLoading(true);
+    setSyncError(false);
+    setAnnouncements([]);
+    const sources = [...new Set([roomId, 'global'])];
+    const results = new Map<string, any[]>();
+    const ready = new Set<string>();
+    const refresh = () => {
+      const merged = [...results.values()].flat().sort((a, b) =>
+        (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
+      setAnnouncements(merged.slice(0, 40));
+      setLoading(ready.size < sources.length);
+    };
+    const subscriptions = sources.map(source => onSnapshot(
+      query(collection(db, 'rooms', source, 'announcements'), orderBy('createdAt', 'desc'), limit(20)),
+      snap => {
+        results.set(source, snap.docs.map(d => ({ ...d.data(), id: source + '/' + d.id })));
+        ready.add(source);
+        refresh();
       },
-      (error) => handleFirestoreError(error, OperationType.LIST, `rooms/${roomId}/announcements`)
-    );
-
-    return () => unsubscribe();
+      error => {
+        console.warn('Announcement sync failed:', source, error);
+        setSyncError(true);
+        ready.add(source);
+        refresh();
+      }
+    ));
+    return () => subscriptions.forEach(unsubscribe => unsubscribe());
   }, [isOpen, roomId]);
 
   return (
@@ -94,7 +83,7 @@ export default function AnnouncementsView({ isOpen, onClose }: AnnouncementsView
                     Announcements
                   </h3>
                   <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
-                    Room updates
+                    Room and Study Eco updates
                   </p>
                 </div>
               </div>
@@ -109,6 +98,7 @@ export default function AnnouncementsView({ isOpen, onClose }: AnnouncementsView
             </header>
 
             <div className="flex-1 overflow-y-auto px-5 py-5 custom-scrollbar">
+              {syncError && <p role="alert" className="mb-4 text-sm text-red-400">Some updates could not be loaded. Please try again.</p>}
               {loading ? (
                 <div className="space-y-4">
                   {[1, 2, 3].map((i) => (
@@ -176,7 +166,7 @@ export default function AnnouncementsView({ isOpen, onClose }: AnnouncementsView
                     No announcements yet
                   </h4>
                   <p className="text-[13px] text-[var(--text-muted)]">
-                    Room updates will appear here when posted.
+                    Room and Study Eco updates will appear here when posted.
                   </p>
                 </div>
               )}

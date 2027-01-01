@@ -12,7 +12,7 @@ import { useAuth } from '../../context/AuthContext';
 interface SidebarProps {
   channels: Channel[];
   activeChannelId?: string;
-  onChannelSelect?: () => void;
+  onChannelSelect?: (channelId: string) => void;
   onBrandClick?: () => void;
 }
 
@@ -152,9 +152,9 @@ export default function Sidebar({ channels, activeChannelId, onChannelSelect, on
               onClick={() => {
                 if (editingChannelId !== channel.id) {
                   soundService.play(SOUNDS.CLICK);
-                  navigate(`/channel/${channel.id}`);
+                  if (onChannelSelect) onChannelSelect(channel.id);
+                  else navigate(`/channel/${channel.id}`);
                   markAsRead(channel.id);
-                  onChannelSelect?.();
                 }
               }}
             >
