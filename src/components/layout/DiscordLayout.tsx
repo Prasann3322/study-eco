@@ -422,12 +422,7 @@ export default function DiscordLayout() {
   }, [channelId, navigate]);
 
   // Desktop modal sync
-  useEffect(() => {
-    if (typeof window !== 'undefined' && window.innerWidth >= 768) {
-      if (isTodayTargetOpen) setActiveTab(MobileTab.TASKS);
-      if (isLeaderboardOpen) setActiveTab(MobileTab.RANKS);
-    }
-  }, [isTodayTargetOpen, isLeaderboardOpen]);
+  
 
   // Synchronize active channel and register navigation callback for background notifications
   useEffect(() => {
@@ -1106,40 +1101,28 @@ export default function DiscordLayout() {
         </div>
       )}
 
-      <AnnouncementsView 
-        isOpen={isAnnouncementsOpen} 
-        onClose={handleMobileBack} 
-      />
+      {isAnnouncementsOpen && (
+  <AnnouncementsView
+    isOpen={isAnnouncementsOpen}
+    onClose={handleMobileBack}
+  />
+)}
 
-      <AnimatePresence>
-        {isLeaderboardOpen && !isSidebarOpen && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.95 }}
-            className="hidden md:flex fixed inset-0 z-[100] md:p-8 items-center justify-center bg-black/80 backdrop-blur-md"
-          >
-            <div className="w-full h-full md:max-w-7xl mx-auto flex flex-col shadow-2xl">
-              <Leaderboard onClose={() => setIsLeaderboardOpen(false)} />
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {isLeaderboardOpen && !isSidebarOpen && (
+  <div className="hidden md:flex fixed inset-0 z-[100] md:p-8 items-center justify-center bg-black/80">
+    <div className="w-full h-full md:max-w-7xl mx-auto flex flex-col shadow-2xl">
+      <Leaderboard onClose={() => setIsLeaderboardOpen(false)} />
+    </div>
+  </div>
+)}
 
-      <AnimatePresence>
-        {isTodayTargetOpen && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.95 }}
-            className="hidden md:flex fixed inset-0 z-[100] md:p-8 items-center justify-center bg-black/80 backdrop-blur-md"
-          >
-            <div className="w-full h-full md:max-w-7xl mx-auto flex flex-col shadow-2xl rounded-2xl overflow-hidden">
-              <TodayTargetView onClose={() => setIsTodayTargetOpen(false)} />
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+{isTodayTargetOpen && (
+  <div className="hidden md:flex fixed inset-0 z-[100] md:p-8 items-center justify-center bg-black/80">
+    <div className="w-full h-full md:max-w-7xl mx-auto flex flex-col shadow-2xl rounded-2xl overflow-hidden">
+      <TodayTargetView onClose={() => setIsTodayTargetOpen(false)} />
+    </div>
+  </div>
+)}
       
       <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden relative h-full">
         <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden relative h-full">
@@ -1287,23 +1270,19 @@ export default function DiscordLayout() {
           </div>
         </div>
         
-        <AnimatePresence>
-          {isGeminiOpen && (
-            <motion.div 
-              initial={{ x: '100%' }}
-              animate={{ x: 0 }}
-              exit={{ x: '100%' }}
-              transition={{ type: 'spring', damping: 28, stiffness: 260 }}
-              className="fixed inset-y-0 right-0 z-[120] w-full md:w-[450px] h-full shadow-2xl"
-            >
-              <div className="md:hidden fixed inset-0 bg-black/60 backdrop-blur-xs" onClick={handleMobileBack} />
-              <GeminiAssistant 
-                recentMessages={messages}
-                onClose={handleMobileBack} 
-              />
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {isGeminiOpen && (
+  <div className="fixed inset-y-0 right-0 z-[120] w-full md:w-[450px] h-full shadow-2xl">
+    <div
+      className="md:hidden fixed inset-0 bg-black/60"
+      onClick={handleMobileBack}
+    />
+
+    <GeminiAssistant
+      recentMessages={messages}
+      onClose={handleMobileBack}
+    />
+  </div>
+)}
 
         {/* Mobile Bottom Navigation — Minimal hairline dock */}
         <div className="md:hidden fixed bottom-0 left-0 right-0 h-16 bg-[var(--bg-primary)]/95 backdrop-blur-md border-t border-[var(--border-subtle)] flex items-stretch justify-around px-1 z-[60] pb-safe pointer-events-auto">
