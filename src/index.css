@@ -499,6 +499,12 @@ html.light body {
   outline-offset: 2px;
 }
 
+.studyeco-message-input:focus,
+.studyeco-message-input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
 /* Ensure icons and decorative children inside buttons/links never intercept clicks */
 button svg,
 a svg,

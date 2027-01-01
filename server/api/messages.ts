@@ -163,7 +163,7 @@ const typingRef = db.doc(
   `rooms/${safeRoomId}/channels/${channelId}/messages`
 );
 
-await messagesCollection.add({
+const botMessageRef = await messagesCollection.add({
       content: replyText,
       type: "text",
       senderId: "bot-solution-hero",
@@ -175,6 +175,12 @@ await messagesCollection.add({
     });
 
     console.log("[BOT] Successfully created response message in Firestore");
+
+    // Server-generated replies also notify the room, even if the asker backgrounds the APK.
+    // A notification failure must never fail an already saved AI response.
+    void sendRoomPush(safeRoomId, "message", botMessageRef, null,
+      "Solution Hero", replyText, `/channel/${channelId}`)
+      .catch(pushError => console.warn("[BOT] Push delivery failed:", pushError));
 
     // 3. Clear typing state
     await setBotTyping(false);
@@ -199,6 +205,121 @@ const adminAppForMessaging = getApps().length === 0
   : getApp();
 
 const messagingClient = getMessaging(adminAppForMessaging);
+
+async function sendRoomPush(
+  roomId: string,
+  type: "message" | "announcement",
+  eventRef: FirebaseFirestore.DocumentReference,
+  excludeUid: string | null,
+  title: string,
+  body: string,
+  url: string
+) {
+    const recipients =
+      roomId === "global" && type === "announcement"
+        ? await db.collection("users").get()
+        : await db.collection("users")
+            .where("roomId", "==", roomId).get();
+
+    const tokens = new Set<string>();
+
+const tokenDocRefs = recipients.docs
+  .filter(userDoc =>
+    userDoc.id !== excludeUid &&
+    userDoc.data().notificationsEnabled !== false
+  )
+  .map(userDoc =>
+    userDoc.ref.collection("private").doc("push")
+  );
+
+for (let i = 0; i < tokenDocRefs.length; i += 100) {
+  const snapshots = await db.getAll(
+    ...tokenDocRefs.slice(i, i + 100)
+  );
+
+  snapshots.forEach(snapshot => {
+    const registeredTokens = snapshot.data()?.tokens;
+
+    if (Array.isArray(registeredTokens)) {
+      registeredTokens.forEach((token: unknown) => {
+        if (typeof token === "string" && token.trim()) {
+          tokens.add(token);
+        }
+      });
+    }
+  });
+}
+
+    if (tokens.size === 0) {
+      console.info("[PushAPI] No registered devices for", roomId, type);
+      return {
+        success: true,
+        message: "No registered devices."
+      };
+    }
+
+    // Prevent repeated notification delivery for the same event.
+    const dispatchRef = eventRef
+      .collection("_push")
+      .doc("dispatch");
+
+    const claimed = await db.runTransaction(async tx => {
+      const existing = await tx.get(dispatchRef);
+
+      if (existing.exists) return false;
+
+      tx.set(dispatchRef, {
+        createdAt: FieldValue.serverTimestamp()
+      });
+
+      return true;
+    });
+
+    if (!claimed) {
+      return {
+        success: true,
+        message: "Notification already processed."
+      };
+    }
+
+    const tokenList = [...tokens];
+
+    let successCount = 0;
+    let failureCount = 0;
+
+    for (let i = 0; i < tokenList.length; i += 500) {
+      const result =
+        await messagingClient.sendEachForMulticast({
+          tokens: tokenList.slice(i, i + 500),
+          notification: {
+            title: title.slice(0, 150),
+            body: body.slice(0, 500)
+          },
+          data: { url },
+          android: {
+            priority: "high",
+            notification: {
+              channelId: type === "message" ? "studyeco_messages_v2" : "studyeco_announcements_v2",
+              sound: "default",
+              defaultVibrateTimings: true,
+              notificationCount: 1
+            }
+          }
+        });
+
+      successCount += result.successCount;
+      failureCount += result.failureCount;
+      for (const response of result.responses) {
+        if (!response.success) console.warn("[PushAPI] FCM:", response.error?.code);
+      }
+    }
+
+    if (successCount === 0 && failureCount > 0) await dispatchRef.delete();
+    console.info("[PushAPI] Delivery:", { roomId, type, successCount, failureCount });
+    return { success: successCount > 0, successCount, failureCount };
+
+}
+
 
 router.post("/send-push", async (req, res) => {
   try {
@@ -324,7 +445,7 @@ router.post("/send-push", async (req, res) => {
       url = `/channel/${channelId}`;
     } else {
       if (
-        (!isSuperAdmin && !isRoomOwner) ||
+        (!isSuperAdmin && (!isRoomOwner || roomId === "global")) ||
         data.authorId !== requester.uid
       ) {
         return res.status(403).json({
@@ -348,100 +469,7 @@ router.post("/send-push", async (req, res) => {
       });
     }
 
-    const recipients =
-      roomId === "global" &&
-      type === "announcement" &&
-      isSuperAdmin
-        ? await db.collection("users").get()
-        : await db.collection("users")
-            .where("roomId", "==", roomId).get();
-
-    const tokens = new Set<string>();
-
-const tokenDocRefs = recipients.docs
-  .filter(userDoc =>
-    userDoc.id !== requester.uid &&
-    userDoc.data().notificationsEnabled !== false
-  )
-  .map(userDoc =>
-    userDoc.ref.collection("private").doc("push")
-  );
-
-for (let i = 0; i < tokenDocRefs.length; i += 100) {
-  const snapshots = await db.getAll(
-    ...tokenDocRefs.slice(i, i + 100)
-  );
-
-  snapshots.forEach(snapshot => {
-    const registeredTokens = snapshot.data()?.tokens;
-
-    if (Array.isArray(registeredTokens)) {
-      registeredTokens.forEach((token: unknown) => {
-        if (typeof token === "string" && token.trim()) {
-          tokens.add(token);
-        }
-      });
-    }
-  });
-}
-
-    if (tokens.size === 0) {
-      return res.json({
-        success: true,
-        message: "No registered devices."
-      });
-    }
-
-    // Prevent repeated notification delivery for the same event.
-    const dispatchRef = eventRef
-      .collection("_push")
-      .doc("dispatch");
-
-    const claimed = await db.runTransaction(async tx => {
-      const existing = await tx.get(dispatchRef);
-
-      if (existing.exists) return false;
-
-      tx.set(dispatchRef, {
-        createdAt: FieldValue.serverTimestamp()
-      });
-
-      return true;
-    });
-
-    if (!claimed) {
-      return res.json({
-        success: true,
-        message: "Notification already processed."
-      });
-    }
-
-    const tokenList = [...tokens];
-
-    let successCount = 0;
-    let failureCount = 0;
-
-    for (let i = 0; i < tokenList.length; i += 500) {
-      const result =
-        await messagingClient.sendEachForMulticast({
-          tokens: tokenList.slice(i, i + 500),
-          notification: {
-            title: title.slice(0, 150),
-            body: body.slice(0, 500)
-          },
-          data: { url }
-        });
-
-      successCount += result.successCount;
-      failureCount += result.failureCount;
-    }
-
-    return res.json({
-      success: true,
-      successCount,
-      failureCount
-    });
-
+    return res.json(await sendRoomPush(roomId, type, eventRef, requester.uid, title, body, url));
   } catch (error) {
     console.error("[PushAPI] Notification failed:", error);
 

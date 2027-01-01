@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { useSearchParams } from 'react-router-dom';
 import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   updateProfile,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithCredential,
   signOut,
   sendPasswordResetEmail,
 } from 'firebase/auth';
@@ -137,9 +140,19 @@ export default function AuthPage() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
-  const [isForgotPassword, setIsForgotPassword] = useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const isForgotPassword = searchParams.get('forgot') === '1';
+  const setIsForgotPassword = (open: boolean) => {
+    setSearchParams(prev => {
+      const next = new URLSearchParams(prev);
+      if (open) next.set('forgot', '1');
+      else next.delete('forgot');
+      return next;
+    }, { replace: !open });
+  };
   const [resetSentTo, setResetSentTo] = useState<string | null>(null);
   const [resetCooldown, setResetCooldown] = useState(0);
+  useEffect(() => { if (!isForgotPassword) setResetSentTo(null); }, [isForgotPassword]);
 
   useEffect(() => {
     if (needsGoogleSetup === 'role_and_room') {
@@ -237,9 +250,21 @@ export default function AuthPage() {
               displayName: displayName.trim() || undefined,
             }),
       });
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
-      await signInWithPopup(auth, provider);
+      if (Capacitor.isNativePlatform()) {
+        const webClientId = import.meta.env.VITE_GOOGLE_WEB_CLIENT_ID?.trim();
+        if (!webClientId) throw new Error('Android Google sign-in is not configured.');
+        const { SocialLogin } = await import('@capgo/capacitor-social-login');
+        await SocialLogin.initialize({ google: { webClientId, mode: 'online', skipAuthOnlyAuthorizationAfterSignIn: true } });
+        const { result } = await SocialLogin.login({ provider: 'google', options: {} });
+        if (result.responseType !== 'online' || !result.idToken) {
+          throw new Error('Google did not return an ID token. Please try again.');
+        }
+        await signInWithCredential(auth, GoogleAuthProvider.credential(result.idToken));
+      } else {
+        const provider = new GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: 'select_account' });
+        await signInWithPopup(auth, provider);
+      }
     } catch (err: any) {
       clearPendingAuthIntent();
       setGoogleRoomPromptRequired(false);
@@ -753,7 +778,7 @@ export default function AuthPage() {
                       setResetSentTo(null);
                       setError('');
                     }}
-                    className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--text-muted)] hover:text-[var(--header-primary)] transition-colors mb-6 cursor-pointer"
+                    className="inline-flex items-center gap-2 min-h-11 px-3 rounded-full border border-[var(--border-subtle)] text-sm font-medium text-[var(--header-primary)] hover:bg-[var(--bg-secondary)] mb-6 cursor-pointer"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
                     <span>Back to sign in</span>
@@ -830,7 +855,6 @@ export default function AuthPage() {
                             placeholder="you@example.com"
                             className={fieldClass}
                             autoComplete="email"
-                            autoFocus
                             required
                           />
                         </div>

@@ -67,7 +67,6 @@ export default function DiscordLayout() {
     markAnnouncementsAsRead, 
     setActiveChannelId, 
     requestPermission, 
-    registerNavigate,
     unreadCounts
   } = useNotificationContext();
   const { user: authUser, impersonatedUser, impersonate, roomId, isAdmin } = useAuth();
@@ -274,161 +273,93 @@ export default function DiscordLayout() {
     return () => unsubscribe();
   }, [channelId, roomId]);
 
-  // Real phone/browser Back button & history-synced mobile navigation
-  const ecoHistoryDepthRef = useRef(0);
-  const mobileNavStateRef = useRef({
-    activeTab,
-    isChatSelectorOpen,
-    isAnnouncementsOpen,
-    isGeminiOpen,
-  });
-  mobileNavStateRef.current = {
-    activeTab,
-    isChatSelectorOpen,
-    isAnnouncementsOpen,
-    isGeminiOpen,
-  };
-
+  // React Router owns every mobile history entry, including same-path tabs.
+  // This avoids copying stale router indexes into raw browser history.
   useEffect(() => {
-    // Seed initial history entry once without disturbing React Router state keys
-    if (typeof window !== 'undefined') {
-      const current = window.history.state || {};
-      if (!current.ecoMobile) {
-        window.history.replaceState(
-          {
-            ...current,
-            ecoMobile: true,
-            ecoDepth: 0,
-            mobileTab: MobileTab.HOME,
-            isChatSelectorOpen: true,
-            isAnnouncementsOpen: false,
-            isGeminiOpen: false,
-          },
-          ''
-        );
-      } else {
-        ecoHistoryDepthRef.current = Number(current.ecoDepth) || 0;
-      }
-    }
+    if (window.innerWidth >= 768) return;
+    const st = location.state;
+    setActiveTab(channelId ? MobileTab.CHAT : st?.ecoMobile ? (st.mobileTab || MobileTab.HOME) : MobileTab.HOME);
+    setIsChatSelectorOpen(!channelId);
+    setIsAnnouncementsOpen(Boolean(st?.ecoMobile && st.isAnnouncementsOpen));
+    setIsGeminiOpen(Boolean(st?.ecoMobile && st.isGeminiOpen));
+    setIsTodayTargetOpen(false);
+    setIsLeaderboardOpen(false);
+    if (!channelId) setDesktopShowChat(false);
+  }, [location.key, channelId]);
 
-    const onPopState = (event: PopStateEvent) => {
-      const st = event.state;
-      if (st && st.ecoMobile) {
-        ecoHistoryDepthRef.current = Number(st.ecoDepth) || 0;
-        const nextTab = (st.mobileTab as MobileTab) || MobileTab.HOME;
-        setActiveTab(nextTab);
-        setIsChatSelectorOpen(st.isChatSelectorOpen !== false);
-        setIsAnnouncementsOpen(Boolean(st.isAnnouncementsOpen));
-        setIsGeminiOpen(Boolean(st.isGeminiOpen));
-        setIsTodayTargetOpen(false);
-        setIsLeaderboardOpen(false);
-        if (nextTab !== MobileTab.CHAT) {
-          setDesktopShowChat(false);
-        }
-      } else {
-        ecoHistoryDepthRef.current = 0;
-        setActiveTab(MobileTab.HOME);
-        setIsChatSelectorOpen(true);
-        setIsAnnouncementsOpen(false);
-        setIsGeminiOpen(false);
-        setIsTodayTargetOpen(false);
-        setIsLeaderboardOpen(false);
-        setDesktopShowChat(false);
-      }
-    };
-
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
-  }, []);
-
-  const pushMobileSnapshot = useCallback(
-    (overrides: {
+  const pushMobileSnapshot = useCallback((
+    overrides: {
       mobileTab?: MobileTab;
       isChatSelectorOpen?: boolean;
       isAnnouncementsOpen?: boolean;
       isGeminiOpen?: boolean;
-    }) => {
-      const prev = mobileNavStateRef.current;
-      const next = {
-        mobileTab: overrides.mobileTab ?? prev.activeTab,
-        isChatSelectorOpen: overrides.isChatSelectorOpen ?? prev.isChatSelectorOpen,
-        isAnnouncementsOpen: overrides.isAnnouncementsOpen ?? prev.isAnnouncementsOpen,
-        isGeminiOpen: overrides.isGeminiOpen ?? prev.isGeminiOpen,
-      };
-
-      const unchanged =
-        next.mobileTab === prev.activeTab &&
-        next.isChatSelectorOpen === prev.isChatSelectorOpen &&
-        next.isAnnouncementsOpen === prev.isAnnouncementsOpen &&
-        next.isGeminiOpen === prev.isGeminiOpen;
-
-      setActiveTab(next.mobileTab);
-      setIsChatSelectorOpen(next.isChatSelectorOpen);
-      setIsAnnouncementsOpen(next.isAnnouncementsOpen);
-      setIsGeminiOpen(next.isGeminiOpen);
-
-      if (!unchanged && typeof window !== 'undefined' && window.innerWidth < 768) {
-        const nextDepth = ecoHistoryDepthRef.current + 1;
-        ecoHistoryDepthRef.current = nextDepth;
-        window.history.pushState(
-          {
-            ...(window.history.state || {}),
-            ecoMobile: true,
-            ecoDepth: nextDepth,
-            ...next,
-          },
-          ''
-        );
-      }
     },
-    []
-  );
+    targetChannel?: string,
+    replace = false
+  ) => {
+    const next = {
+      ecoMobile: true,
+      mobileTab: overrides.mobileTab ?? activeTab,
+      isChatSelectorOpen: overrides.isChatSelectorOpen ?? isChatSelectorOpen,
+      isAnnouncementsOpen: overrides.isAnnouncementsOpen ?? isAnnouncementsOpen,
+      isGeminiOpen: overrides.isGeminiOpen ?? isGeminiOpen,
+    };
+    const target = next.mobileTab === MobileTab.CHAT && !next.isChatSelectorOpen
+      ? targetChannel || channelId : undefined;
+    const path = target ? '/channel/' + target : '/';
+    navigate(path, { state: next, replace });
+  }, [activeTab, isChatSelectorOpen, isAnnouncementsOpen, isGeminiOpen, channelId, navigate]);
 
-  const navigateMobileTab = useCallback(
-    (tab: MobileTab) => {
-      setIsTodayTargetOpen(false);
-      setIsLeaderboardOpen(false);
-      if (tab !== MobileTab.CHAT) {
-        setDesktopShowChat(false);
-        if (channelId) {
-          navigate('/', { replace: true });
-        }
-      }
-      pushMobileSnapshot({
-        mobileTab: tab,
-        isChatSelectorOpen: tab === MobileTab.CHAT ? true : mobileNavStateRef.current.isChatSelectorOpen,
-        isAnnouncementsOpen: false,
-        isGeminiOpen: false,
-      });
-    },
-    [pushMobileSnapshot, channelId, navigate]
-  );
+  const navigateMobileTab = useCallback((tab: MobileTab) => {
+    if (tab === activeTab && !channelId && !isAnnouncementsOpen && !isGeminiOpen) return;
+    pushMobileSnapshot({ mobileTab: tab, isChatSelectorOpen: true,
+      isAnnouncementsOpen: false, isGeminiOpen: false });
+  }, [pushMobileSnapshot, activeTab, channelId, isAnnouncementsOpen, isGeminiOpen]);
 
   const handleMobileBack = useCallback(() => {
-    if (typeof window !== 'undefined' && window.innerWidth < 768 && ecoHistoryDepthRef.current > 0) {
-      window.history.back();
+    if (isAnnouncementsOpen || isGeminiOpen) {
+      if (window.innerWidth < 768 && location.state?.ecoMobile &&
+           (location.state.isAnnouncementsOpen || location.state.isGeminiOpen) &&
+           Number(window.history.state?.idx || 0) > 0 && !location.state.fromPush) {
+        navigate(-1);
+      } else {
+        setIsAnnouncementsOpen(false);
+        setIsGeminiOpen(false);
+      }
       return;
     }
-    setActiveTab(MobileTab.HOME);
-    setIsChatSelectorOpen(true);
-    setIsAnnouncementsOpen(false);
-    setIsGeminiOpen(false);
-    setIsTodayTargetOpen(false);
-    setIsLeaderboardOpen(false);
-    setDesktopShowChat(false);
-    if (channelId) {
+    if (isTodayTargetOpen || isLeaderboardOpen || isSidebarOpen) {
+      setIsTodayTargetOpen(false);
+      setIsLeaderboardOpen(false);
+      setIsSidebarOpen(false);
+      return;
+    }
+    if (window.innerWidth < 768) {
+      if (channelId || activeTab !== MobileTab.HOME) {
+        pushMobileSnapshot({ mobileTab: channelId ? MobileTab.CHAT : MobileTab.HOME,
+          isChatSelectorOpen: true, isAnnouncementsOpen: false, isGeminiOpen: false }, undefined, true);
+      }
+    } else if (channelId || desktopShowChat) {
+      setDesktopShowChat(false);
       navigate('/', { replace: true });
     }
-  }, [channelId, navigate]);
+  }, [location.state, activeTab, channelId, desktopShowChat, isAnnouncementsOpen,
+    isGeminiOpen, isTodayTargetOpen, isLeaderboardOpen, isSidebarOpen, navigate, pushMobileSnapshot]);
 
-  // Desktop modal sync
-  
-
-  // Synchronize active channel and register navigation callback for background notifications
   useEffect(() => {
-    registerNavigate((path) => navigate(path));
-  }, [navigate, registerNavigate]);
+    const onBack = (event: Event) => {
+      if (channelId || activeTab !== MobileTab.HOME || isAnnouncementsOpen ||
+          isGeminiOpen || isTodayTargetOpen || isLeaderboardOpen || isSidebarOpen || desktopShowChat) {
+        event.preventDefault();
+        handleMobileBack();
+      }
+    };
+    window.addEventListener('studyeco:back', onBack);
+    return () => window.removeEventListener('studyeco:back', onBack);
+  }, [channelId, activeTab, isAnnouncementsOpen, isGeminiOpen, isTodayTargetOpen,
+      isLeaderboardOpen, isSidebarOpen, desktopShowChat, handleMobileBack]);
 
+  // Synchronize active channel and unread state.
   useEffect(() => {
     const checkIsMobile = () => typeof window !== 'undefined' && window.innerWidth < 768;
     const syncActiveChannel = () => {
@@ -463,10 +394,11 @@ export default function DiscordLayout() {
     if (searchParams.get('announcements') === 'true') {
       setIsAnnouncementsOpen(true);
       // Clean up the query param without causing a hard reload
-      const cleanUrl = window.location.pathname;
-      window.history.replaceState({}, document.title, cleanUrl);
+      markAnnouncementsAsRead();
+      // Keep the router's state; native and browser Back remain consistent.
+      navigate(location.pathname, { replace: true, state: { ecoMobile: true, mobileTab: MobileTab.HOME, isAnnouncementsOpen: true, fromPush: true } });
     }
-  }, [location, setIsAnnouncementsOpen]);
+  }, [location, navigate, markAnnouncementsAsRead]);
 
   // Handle dynamic page title updates for study eco layouts
   useEffect(() => {
@@ -1035,7 +967,6 @@ export default function DiscordLayout() {
           <Sidebar 
             channels={channels} 
             activeChannelId={activeChannel?.id} 
-            onChannelSelect={() => {}}
             onBrandClick={() => {
               soundService.play(SOUNDS.CLICK);
               setDesktopShowChat(false);
@@ -1170,12 +1101,12 @@ export default function DiscordLayout() {
                       <Sidebar 
                         channels={channels} 
                         activeChannelId={activeChannel?.id} 
-                        onChannelSelect={() => {
+                        onChannelSelect={(selectedChannelId) => {
                           soundService.play(SOUNDS.CLICK);
                           pushMobileSnapshot({
                             mobileTab: MobileTab.CHAT,
                             isChatSelectorOpen: false,
-                          });
+                          }, selectedChannelId);
                         }}
                       />
                     </div>

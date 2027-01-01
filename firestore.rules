@@ -137,6 +137,15 @@ allow update: if isSignedIn() && (
           (isRoomAdmin(existing().get('roomId', 'global')) && existing().get('role', 'user') != 'admin')
         );
 
+      // FCM registration tokens are private to the signed-in device owner.
+      match /private/push {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && incoming().keys().hasOnly(['tokens'])
+          && incoming().tokens is list
+          && incoming().tokens.size() <= 32;
+      }
+
       // --- Last Read Markers ---
       match /lastRead/{channelId} {
         allow read, write: if isOwner(userId) || isSuperAdmin() || isRoomAdmin(get(/databases/$(database)/documents/users/$(userId)).data.roomId);
@@ -323,8 +332,10 @@ allow update: if isRoomAdmin(roomId)
             && data.createdAt == request.time;
         }
         allow read: if isRoomMember(roomId);
-        allow create, update: if isRoomAdmin(roomId) && isValidAnnouncement(incoming());
-        allow delete: if isRoomAdmin(roomId);
+        allow create, update: if isRoomAdmin(roomId)
+          && (roomId != 'global' || isSuperAdmin())
+          && isValidAnnouncement(incoming());
+        allow delete: if isRoomAdmin(roomId) && (roomId != 'global' || isSuperAdmin());
       }
 
       // --- Chat Channels ---

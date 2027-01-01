@@ -1,10 +1,12 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { 
   BrowserRouter as Router, 
   Routes, 
   Route, 
   Navigate,
-  useLocation
+  useLocation,
+  useNavigate
 } from 'react-router-dom';
 import { auth, db } from './lib/firebase';
 import { doc, updateDoc, serverTimestamp, onSnapshot } from 'firebase/firestore';
@@ -25,13 +27,53 @@ import GlobalUserRegistry from './components/admin/GlobalUserRegistry';
 import AdminNotifications from './components/admin/AdminNotifications';
 import Leaderboard from './components/leaderboard/Leaderboard';
 import { Loader2 } from 'lucide-react';
-import { NotificationProvider } from './context/NotificationContext';
+import { NotificationProvider, useNotificationContext } from './context/NotificationContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { StudyTimerProvider } from './context/StudyTimerContext';
 
 function AppContent() {
   const { user, roomId, isAdmin, isSuperAdmin, loading, needsGoogleSetup, impersonatedUser } = useAuth();
   const location = useLocation();
+  const navigate = useNavigate();
+  const { registerNavigate } = useNotificationContext();
+  useEffect(() => {
+    registerNavigate(path => {
+      // Only app routes may be opened by a push payload.
+      if (path === '/?announcements=true' || /^\/channel\/[a-zA-Z0-9_-]+$/.test(path)) navigate(path);
+    });
+  }, [navigate, registerNavigate]);
+
+  const backRef = useRef<() => void>(() => {});
+  backRef.current = () => {
+    const event = new Event('studyeco:back', { cancelable: true });
+    if (!window.dispatchEvent(event)) return;
+    const params = new URLSearchParams(location.search);
+    if (location.pathname === '/login' && params.has('forgot')) {
+      params.delete('forgot');
+      navigate({ pathname: '/login', search: params.toString() }, { replace: true });
+    } else if (location.pathname === '/profile' && params.has('section')) {
+      navigate('/profile', { replace: true });
+    } else if (location.pathname === '/profile' || location.pathname === '/timer' ||
+               location.pathname.startsWith('/channel/')) {
+      navigate(isAdmin && !impersonatedUser ? '/admin' : '/', { replace: true });
+    } else if (location.pathname.startsWith('/admin/')) {
+      navigate('/admin', { replace: true });
+    } else {
+      // At an actual root screen, background the app rather than destroying it.
+      void import('@capacitor/app').then(({ App }) => App.minimizeApp()).catch(console.warn);
+    }
+  };
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() || !Capacitor.isPluginAvailable('App')) return;
+    let cancelled = false;
+    let handle: { remove: () => Promise<void> } | undefined;
+    void import('@capacitor/app').then(async ({ App }) => {
+      const subscription = await App.addListener('backButton', () => backRef.current());
+      if (cancelled) await subscription.remove();
+      else handle = subscription;
+    }).catch(error => console.warn('Android back listener failed:', error));
+    return () => { cancelled = true; void handle?.remove(); };
+  }, []);
 
   // Dynamic document title syncing for overall router actions
   useEffect(() => {
